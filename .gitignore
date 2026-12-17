@@ -1,0 +1,16 @@
+# Build output
+build/
+dist/
+*.app/
+
+# Personal data: meeting audio, notes, settings and logs never belong in the repo
+notes/
+recordings/
+settings.toml
+*.log
+*.wav
+
+# Python / macOS
+__pycache__/
+*.pyc
+.DS_Store

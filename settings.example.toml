@@ -1,0 +1,22 @@
+# NoteTaker settings
+#
+# The app reads ~/Library/Application Support/NoteTaker/settings.toml.
+# Its menu can change the Ollama server and the models for you (it edits that
+# file); anything left out uses the default shown here.
+
+# Summaries: any Ollama server, on this Mac or another one on your network.
+ollama_url = "http://localhost:11434"
+ollama_model = ""          # "" = the newest model on the server; or e.g. "llama3.2"
+num_ctx = 32768            # context window for summaries
+
+# Transcription (local Whisper): tiny.en, base.en, small.en, medium.en, turbo, large-v3
+whisper_model = "medium.en"
+language = "en"            # "auto" detects the language (turbo / large-v3 only)
+
+# Storage
+notes_dir = "~/Documents/NoteTaker"
+# recordings_dir = "~/Library/Application Support/NoteTaker/recordings"
+keep_recordings = false    # true keeps the audio after the note is made
+
+# Transcripts longer than this many characters are summarized in parts, then merged.
+chunk_threshold = 90000

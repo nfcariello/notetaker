@@ -1,0 +1,4 @@
+# Python packages for the transcription pipeline.
+# Also needed: ffmpeg (brew install ffmpeg) and Ollama (https://ollama.com).
+openai-whisper
+numpy
