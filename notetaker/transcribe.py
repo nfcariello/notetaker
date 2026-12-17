@@ -55,12 +55,13 @@ def _progress_shim(on_progress):
     return types.SimpleNamespace(tqdm=ProgressBar)
 
 
-def transcribe(wav_path, on_progress=None):
+def transcribe(wav_path, on_progress=None, word_timestamps=False):
     """Transcribe a WAV file.
 
     Returns a dict with:
       text      plain transcript
-      segments  [{"start", "end", "text"}] for each non-empty segment
+      segments  [{"start", "end", "text", "words"}] for each non-empty segment;
+                "words" ([{"start", "end", "word"}]) only with word_timestamps
       seconds   wall-clock transcription time
     """
     model = _get_model()
@@ -77,16 +78,23 @@ def transcribe(wav_path, on_progress=None):
             fp16=False,
             verbose=False,  # False = "show the progress bar", which our shim captures
             condition_on_previous_text=False,
+            word_timestamps=word_timestamps,
         )
     finally:
         whisper_transcribe.tqdm = original_tqdm
     elapsed = time.time() - started
 
-    segments = [
-        {"start": float(seg["start"]), "end": float(seg["end"]), "text": seg["text"].strip()}
-        for seg in result.get("segments", [])
-        if seg["text"].strip()
-    ]
+    segments = []
+    for seg in result.get("segments", []):
+        if not seg["text"].strip():
+            continue
+        segments.append({
+            "start": float(seg["start"]),
+            "end": float(seg["end"]),
+            "text": seg["text"].strip(),
+            "words": [{"start": float(w["start"]), "end": float(w["end"]), "word": w["word"]}
+                      for w in seg.get("words", [])],
+        })
     return {
         "text": result.get("text", "").strip(),
         "segments": segments,
@@ -94,14 +102,11 @@ def transcribe(wav_path, on_progress=None):
     }
 
 
-def format_lines(segments, speakers=None):
-    """Transcript lines like "[mm:ss] You: text" (no speaker prefix when unknown)."""
-    lines = []
-    for i, seg in enumerate(segments):
-        who = speakers[i] if speakers else None
-        prefix = f"{who}: " if who else ""
-        lines.append(f"[{_stamp(seg['start'])}] {prefix}{seg['text']}")
-    return "\n".join(lines)
+def format_lines(lines):
+    """Transcript text from [(start_seconds, speaker_or_None, text)]."""
+    return "\n".join(
+        f"[{_stamp(start)}] {who + ': ' if who else ''}{text}" for start, who, text in lines
+    )
 
 
 def _stamp(seconds):

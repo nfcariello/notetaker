@@ -22,6 +22,8 @@ struct PipelineInfo {
     var whisperModel = ""
     var whisperModels: [String] = []
     var whisperCached: [String] = []
+    var separateSpeakers = true
+    var speakerSeparation = ""     // off, not installed, downloads on first use, ready
     var envOverrides: [String] = []
     var problems: [String] = []
 }
@@ -76,7 +78,7 @@ final class PipelineJob {
             let (kind, payload) = line.split(separator: " ", maxSplits: 1).map(String.init).pair
             switch kind {
             case "STATUS":
-                onMain { self.status = payload; onUpdate() }
+                onMain { self.status = payload; self.progress = nil; onUpdate() }
             case "PROGRESS":
                 if let value = Double(payload) { onMain { self.progress = value; onUpdate() } }
             case "RESULT":
@@ -181,6 +183,8 @@ final class PipelineJob {
                     info.whisperModel = json["whisper_model"] as? String ?? ""
                     info.whisperModels = json["whisper_models"] as? [String] ?? []
                     info.whisperCached = json["whisper_cached"] as? [String] ?? []
+                    info.separateSpeakers = json["separate_speakers"] as? Bool ?? true
+                    info.speakerSeparation = json["speaker_separation"] as? String ?? ""
                     info.envOverrides = json["env_overrides"] as? [String] ?? []
                     info.problems = json["problems"] as? [String] ?? []
                 } else {

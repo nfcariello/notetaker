@@ -26,6 +26,8 @@ _DEFAULTS = {
     "num_ctx": 32768,
     "keep_recordings": False,
     "chunk_threshold": 90000,
+    "separate_speakers": True,  # used when sherpa-onnx is installed
+    "speaker_threshold": 0.5,   # lower finds more distinct voices
     "notes_dir": "~/Documents/NoteTaker",
     "recordings_dir": str(HOME_DIR / "recordings"),
 }
@@ -50,6 +52,8 @@ def _load_settings():
             values[key] = env.strip().lower() in ("1", "true", "yes", "on")
         elif isinstance(default, int):
             values[key] = int(env)
+        elif isinstance(default, float):
+            values[key] = float(env)
         else:
             values[key] = env
     return values
@@ -69,6 +73,8 @@ def write_setting(key, value):
         literal = "true" if str(value).strip().lower() in ("1", "true", "yes", "on") else "false"
     elif isinstance(default, int):
         literal = str(int(value))
+    elif isinstance(default, float):
+        literal = repr(float(value))
     else:
         literal = json.dumps(str(value))  # a valid TOML basic string
     line = f"{key} = {literal}"
@@ -100,6 +106,10 @@ NOTES_DIR = Path(_settings["notes_dir"]).expanduser()
 RECORDINGS_DIR = Path(_settings["recordings_dir"]).expanduser()
 # When true, recorded audio is kept after the note is written.
 KEEP_RECORDINGS = bool(_settings["keep_recordings"])
+
+# --- Speaker separation (optional; needs sherpa-onnx) ---
+SEPARATE_SPEAKERS = bool(_settings["separate_speakers"])
+SPEAKER_THRESHOLD = float(_settings["speaker_threshold"])
 
 # Transcripts longer than this (characters, ~4 chars/token) are summarized in
 # chunks and merged, so very long meetings don't overflow the context window.

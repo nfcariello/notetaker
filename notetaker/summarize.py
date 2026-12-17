@@ -11,10 +11,13 @@ You are a meticulous meeting assistant. You will receive a transcript of a \
 meeting with [mm:ss] timestamps. Produce clear, structured meeting notes in \
 Markdown.
 
-Lines may be labeled "You:" or "Them:". "You" is the person who recorded the \
-meeting and will read these notes; address them as "you". "Them" is everyone \
-else on the call (possibly several people); use names when the transcript \
-reveals them.
+Lines are labeled with who spoke. "You" is the person who recorded the meeting \
+and will read these notes; address them as "you". "Speaker 1", "Speaker 2"… \
+are distinct people on the call; "Them" is everyone on the call when their \
+voices weren't told apart. When the transcript reveals someone's name (people \
+greet or address each other), use that name instead of the speaker label. \
+Speaker labels come from automatic voice matching and can occasionally be \
+wrong at a change of speaker.
 
 Start your response with a line in exactly this format:
 TITLE: <a short descriptive title for the meeting, max 8 words>
@@ -46,9 +49,11 @@ Rules:
 
 PARTIAL_PROMPT = """\
 You are summarizing part of a longer meeting transcript. Lines labeled "You:" \
-are the person who recorded the meeting; "Them:" is everyone else. Produce \
-brief bullet notes of the key points, decisions, and action items (with \
-owners) in this part only. Do not invent details.
+are the person who recorded the meeting; "Speaker 1", "Speaker 2"… are \
+distinct people on the call, and "Them" is everyone on the call. Use names when \
+the transcript reveals them, and note which speaker label each name belongs \
+to. Produce brief bullet notes of the key points, decisions, and action items \
+(with owners) in this part only. Do not invent details.
 """
 
 MERGE_PROMPT = """\

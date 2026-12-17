@@ -13,6 +13,11 @@ num_ctx = 32768            # context window for summaries
 whisper_model = "medium.en"
 language = "en"            # "auto" detects the language (turbo / large-v3 only)
 
+# Speaker separation: label each voice on the call "Speaker 1", "Speaker 2"…
+# Needs: python3 -m pip install sherpa-onnx
+separate_speakers = true
+speaker_threshold = 0.5    # lower finds more distinct voices; raise it if one person gets split in two
+
 # Storage
 notes_dir = "~/Documents/NoteTaker"
 # recordings_dir = "~/Library/Application Support/NoteTaker/recordings"

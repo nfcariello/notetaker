@@ -14,9 +14,14 @@ Records any call, transcribes it with Whisper, and writes structured notes with 
   Ollama server you choose: this Mac, or another machine on your network. No accounts,
   no API keys, no cloud.
 - **Notes you can act on:** summary, key points, decisions, action items with owners,
-  open questions, and the full timestamped transcript. Your mic and the call are
-  recorded separately, so each line is labeled **You** or **Them**, and action items
-  you took on are assigned to you.
+  open questions, and the full timestamped transcript.
+- **Knows who said what.** Your mic and the call are recorded separately, so your lines
+  are always labeled **You**. Voices on the call are told apart as **Speaker 1**,
+  **Speaker 2**…, and the summary uses people's names when the conversation reveals them.
+- **Offers to record when a call starts.** When Zoom, Teams, Meet, FaceTime or another
+  call app starts using the microphone, NoteTaker offers to record. When the call ends,
+  it offers to stop and write the notes.
+- **A keyboard shortcut** (⌃⌥⌘R by default) starts and stops recording from any app.
 - **Doesn't lose meetings.** If Ollama is off, you still get the transcript. If the app
   quits mid-meeting or processing fails, the audio is kept so you can retry.
 - **Lives in the menu bar,** with a recording timer, live audio meters, transcription
@@ -29,6 +34,7 @@ Records any call, transcribes it with Whisper, and writes structured notes with 
 - [ffmpeg](https://ffmpeg.org): `brew install ffmpeg`
 - [Ollama](https://ollama.com) with at least one model, e.g. `ollama pull llama3.2`
   (or access to an Ollama server on another Mac)
+- Optional, to tell voices on the call apart: `python3 -m pip install sherpa-onnx`
 
 ## Install
 
@@ -42,12 +48,17 @@ Records any call, transcribes it with Whisper, and writes structured notes with 
 
 ## Use
 
-1. **Start Recording.** The first time, macOS asks for **System Audio Recording**
-   (the other people on the call) and **Microphone** (you). Allow both.
+1. **Start Recording** from the menu, press **⌃⌥⌘R**, or click **Record** when
+   NoteTaker notices a call starting. The first time, macOS asks for **System Audio
+   Recording** (the other people on the call) and **Microphone** (you). Allow both.
 2. While recording, the menu shows live levels for **Others** and **You**, so you can
    check that both come through.
-3. **Stop & Summarize** when the meeting ends. When the note is ready, a notification
-   appears; click it to open the note.
+3. **Stop & Summarize** when the meeting ends (or press the shortcut again, or click
+   **Stop & Summarize** in the "call ended" notification). When the note is ready, a
+   notification appears; click it to open the note.
+
+> **Tip:** to keep call offers on screen until you answer them, set NoteTaker's
+> notification style to **Alerts** in System Settings → Notifications → NoteTaker.
 
 Notes are Markdown files in `~/Documents/NoteTaker`, named like
 `2026-12-17 1400 Website Redesign Budget Review.md`. Find them under **Recent Notes**
@@ -65,7 +76,10 @@ The menu covers the common choices:
   Ollama server; on that machine, run Ollama with `OLLAMA_HOST=0.0.0.0`.
 - **Transcription ▸** picks the Whisper model. `small.en` is faster on older Macs,
   `large-v3` is the most accurate, and `turbo` / `large-v3` handle languages other
-  than English. Models download once, on first use.
+  than English. Models download once, on first use. **Separate Speakers on the Call**
+  turns voice separation on or off.
+- **Recording Shortcut ▸** picks the global shortcut (or turns it off).
+- **Offer to Record Calls** turns call detection on or off.
 
 Everything is saved to `~/Library/Application Support/NoteTaker/settings.toml`.
 **Edit Settings File…** opens it. All options are listed in
@@ -80,6 +94,8 @@ Everything is saved to `~/Library/Application Support/NoteTaker/settings.toml`.
 | `language` | `en` | `auto` to detect (`turbo` / `large-v3`) |
 | `notes_dir` | `~/Documents/NoteTaker` | e.g. a folder in iCloud Drive or your Obsidian vault |
 | `keep_recordings` | `false` | keep the audio after the note is made |
+| `separate_speakers` | `true` | tell voices on the call apart (needs `sherpa-onnx`) |
+| `speaker_threshold` | `0.5` | lower finds more voices; raise it if one person is split in two |
 | `chunk_threshold` | `90000` | longer transcripts are summarized in parts |
 
 If NoteTaker picks the wrong Python, set it yourself:
@@ -91,14 +107,18 @@ If NoteTaker picks the wrong Python, set it yourself:
 |---|---|---|
 | Audio | `~/Library/Application Support/NoteTaker/recordings/`, deleted once the note exists | Never |
 | Transcription | Whisper, running on your Mac | Never |
+| Speaker separation | sherpa-onnx, running on your Mac | Never |
 | Transcript text | sent to the Ollama server in your settings | Only if you point it at another machine |
 | Notes | `~/Documents/NoteTaker` (configurable) | Never |
 | Log | `~/Library/Logs/NoteTaker/notetaker.log` | Never |
 
 NoteTaker has no analytics, telemetry, or update checks. The only network traffic is
-to your Ollama server, plus a one-time Whisper model download from OpenAI's model
-host (`openai-whisper` handles that). Make sure the people in your meetings know
-you're recording.
+to your Ollama server, plus one-time model downloads: Whisper's from OpenAI's model
+host, and the two speaker-separation models (about 33 MB) from the
+[sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases) on GitHub,
+checked against pinned SHA-256 hashes. Call detection only reads which apps are
+using the microphone; it never listens to them. Make sure the people in your
+meetings know you're recording.
 
 ## Build from source
 
@@ -136,12 +156,15 @@ python3 -m notetaker set whisper_model small.en   # change a setting
 macos/                  the menu bar app (Swift, AppKit)
   App.swift             menu, recording flow, processing queue, notifications
   AudioCapture.swift    Core Audio process tap (call audio) + AVAudioEngine (mic)
+  MeetingDetector.swift notices call apps using the microphone
+  HotKey.swift          the global keyboard shortcut
   Pipeline.swift        runs the Python pipeline and reads its progress
   Support.swift         paths, finding Python, logging
   icon/make_icon.swift  draws the app icon
 notetaker/              the pipeline (Python)
   pipeline.py           mix tracks → transcribe → label speakers → summarize → write note
-  transcribe.py         Whisper, with progress reporting
+  transcribe.py         Whisper, with progress and word timestamps
+  diarize.py            tells voices on the call apart (sherpa-onnx)
   summarize.py          Ollama chat API, chunking for long meetings
   config.py             settings.toml + NOTETAKER_* environment variables
 ```
@@ -152,10 +175,17 @@ notetaker/              the pipeline (Python)
 - **You:** `AVAudioEngine` on the default input.
 - Both tracks are written as 16 kHz mono WAV, the format Whisper uses, and both keep
   recording when you switch devices, such as AirPods connecting mid-call.
+- **Who said what:** for each word, whichever track is louder says whether it was you
+  or the call. Voices on the call are separated with pyannote's segmentation model
+  and WeSpeaker voice embeddings (the same pair pyannote 3.1 uses), run through
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Lines split wherever the
+  speaker changes.
+- **Call detection:** Core Audio reports which processes are using the microphone.
+  When a known call app or browser holds it for a few seconds, NoteTaker offers to
+  record. Other apps, such as Siri, are ignored.
 - When you stop, the app runs `python3 -m notetaker process <recording>`. The pipeline
-  mixes the tracks with ffmpeg and transcribes them with Whisper. It labels each line
-  by which track was louder, then asks Ollama for the notes. Progress comes back to
-  the menu line by line.
+  mixes the tracks with ffmpeg, transcribes them with Whisper, works out who said
+  what, then asks Ollama for the notes. Progress comes back to the menu line by line.
 
 ## Troubleshooting
 
@@ -167,6 +197,12 @@ notetaker/              the pipeline (Python)
 - **The menu shows a warning** (Ollama not reachable, model missing, ffmpeg or Whisper
   missing). The warning says what to do. **Show Log** opens the log, which records
   each step.
+- **Speakers are mixed up.** Voice separation is most reliable with a few clearly
+  different voices; quick back-and-forth and people talking over each other cause
+  most mistakes. If one person keeps showing up as two speakers, raise
+  `speaker_threshold` (e.g. to `0.6`); if two people are merged, lower it.
+- **The shortcut does nothing.** If the menu shows it as *unavailable*, another app
+  already uses it. Pick another under **Recording Shortcut ▸**.
 - **The icon doesn't show up.** On Macs with a notch, a crowded menu bar hides icons.
   Quit a few menu bar apps, or check System Settings → Menu Bar.
 

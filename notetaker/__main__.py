@@ -12,7 +12,23 @@
     ERROR <text>       failure (exit code 1; the recording is kept for a retry)
 """
 import json
+import os
+import ssl
 import sys
+
+
+def _use_certifi_if_needed():
+    """python.org's Python has no CA certificates until its "Install Certificates"
+    script runs, which breaks HTTPS model downloads (Whisper's and ours). Fall back
+    to certifi's bundle (a Whisper dependency); downloads are still verified."""
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile or paths.capath:
+        return
+    try:
+        import certifi
+    except ImportError:
+        return
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
 
 def _emit(kind, payload):
@@ -37,7 +53,7 @@ def _process(session_dir):
 
 def _info():
     try:
-        from . import config, pipeline, summarize, transcribe
+        from . import config, diarize, pipeline, summarize, transcribe
     except Exception as exc:  # e.g. a typo in settings.toml
         print(json.dumps({"problems": [f"Settings error: {exc}"]}))
         return 1
@@ -53,6 +69,8 @@ def _info():
         "whisper_model": config.WHISPER_MODEL,
         "whisper_models": transcribe.MODELS,
         "whisper_cached": transcribe.cached_models(),
+        "separate_speakers": config.SEPARATE_SPEAKERS,
+        "speaker_separation": diarize.status(),
         "env_overrides": config.env_overrides(),
         "problems": pipeline.check_environment(models),
     }))
@@ -71,6 +89,7 @@ def _set(key, value):
 
 
 def main(argv):
+    _use_certifi_if_needed()
     if len(argv) == 2 and argv[0] == "process":
         return _process(argv[1])
     if argv == ["info"]:

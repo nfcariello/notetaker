@@ -9,6 +9,7 @@ import UserNotifications
 @MainActor
 final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private static var shared: NoteTakerApp?
+    private static var terminationSignal: DispatchSourceSignal?
 
     static func main() {
         let app = NSApplication.shared
@@ -16,7 +17,18 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         shared = delegate
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
+        // Quit cleanly on SIGTERM (kill, updates, logout scripts) so a recording is saved.
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { NSApp.terminate(nil) }
+        source.resume()
+        terminationSignal = source
         app.run()
+    }
+
+    private enum Defaults {
+        static let hotKey = "HotKey"
+        static let offerToRecordCalls = "OfferToRecordCalls"
     }
 
     private enum Phase {
@@ -33,11 +45,20 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private var problems: [String] { info.problems }
     private var lastInfoRefresh = Date.distantPast
     private var pythonLocated = false
+    private var selfTestProcessPending = false
     private var phase: Phase = .idle
     private var queue: [URL] = []
     private var currentJob: PipelineJob?
     private var lastFailure: String?
     private var uiTimer: Timer?
+
+    // Call detection and the global shortcut.
+    private let calls = MeetingDetector()
+    private var callOffer: MeetingApp?           // a call we're offering to record
+    private var declinedCalls = Set<String>()    // "Not Now", until that call ends
+    private var recordingCall: MeetingApp?       // the call app in use when recording started
+    private var hotKey: HotKey?
+    private var hotKeyUnavailable = false
 
     // Menu items updated live while the menu is open.
     private var headerItem: NSMenuItem?
@@ -82,6 +103,25 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: "CALL_STARTED", actions: [
+                UNNotificationAction(identifier: "RECORD", title: "Record", options: []),
+                UNNotificationAction(identifier: "NOT_NOW", title: "Not Now", options: []),
+            ], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: "CALL_ENDED", actions: [
+                UNNotificationAction(identifier: "STOP", title: "Stop & Summarize", options: []),
+                UNNotificationAction(identifier: "KEEP", title: "Keep Recording", options: []),
+            ], intentIdentifiers: [], options: []),
+        ])
+
+        UserDefaults.standard.register(defaults: [
+            Defaults.hotKey: HotKeyPreset.defaultID,
+            Defaults.offerToRecordCalls: true,
+        ])
+        setUpHotKey()
+        calls.onCallStarted = { app in MainActor.assumeIsolated { NoteTakerApp.shared?.callStarted(app) } }
+        calls.onCallEnded = { app in MainActor.assumeIsolated { NoteTakerApp.shared?.callEnded(app) } }
+        if UserDefaults.standard.bool(forKey: Defaults.offerToRecordCalls) { calls.start() }
 
         let timer = Timer(timeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated { NoteTakerApp.shared?.tick() }
@@ -96,12 +136,9 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
                 MainActor.assumeIsolated { NoteTakerApp.shared?.logMenuForSelfTest() }
             }
         }
-        // Developer check: `--selftest-process` processes every unprocessed recording.
-        if CommandLine.arguments.contains("--selftest-process") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                MainActor.assumeIsolated { NoteTakerApp.shared?.processAllRecordings() }
-            }
-        }
+        // Developer check: `--selftest-process` processes every unprocessed recording
+        // once settings have loaded (see refreshInfo).
+        selfTestProcessPending = CommandLine.arguments.contains("--selftest-process")
     }
 
     private func logMenuForSelfTest() {
@@ -132,8 +169,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             switch url.host {
             case "start": startRecording()
             case "stop": stopAndSummarize()
-            case "toggle":
-                if case .recording = phase { stopAndSummarize() } else { startRecording() }
+            case "toggle": toggleRecordingFromShortcut()
             default: break
             }
         }
@@ -153,6 +189,10 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
                 app.info = info
                 if !info.problems.isEmpty { Log.write("Setup problems: \(info.problems.joined(separator: " | "))") }
                 app.rebuildMenuIfOpen()
+                if app.selfTestProcessPending {
+                    app.selfTestProcessPending = false
+                    app.processAllRecordings()
+                }
             }
         }
     }
@@ -160,9 +200,16 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     // MARK: - Recording
 
     @objc private func startRecording() {
+        beginRecording(sound: false)
+    }
+
+    private func beginRecording(sound: Bool) {
         guard case .idle = phase else { return }
         phase = .starting
         lastFailure = nil
+        recordingCall = calls.activeCalls.first
+        clearCallOffer()
+        if sound { NSSound(named: "Tink")?.play() }
         updateStatusButton()
 
         let folder = paths.recordingsDir.appendingPathComponent(Format.sessionFolder.string(from: Date()), isDirectory: true)
@@ -189,8 +236,21 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     }
 
     @objc private func stopAndSummarize() {
+        endRecording(sound: false)
+    }
+
+    private func endRecording(sound: Bool) {
         guard case .recording(let session) = phase else { return }
+        if sound { NSSound(named: "Pop")?.play() }
         finishRecording(session) { app in app.enqueue(session.directory) }
+    }
+
+    private func toggleRecordingFromShortcut() {
+        switch phase {
+        case .idle: beginRecording(sound: true)
+        case .recording: endRecording(sound: true)
+        case .starting, .saving: NSSound.beep()
+        }
     }
 
     @objc private func discardRecording() {
@@ -211,6 +271,8 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
     private func finishRecording(_ session: CaptureSession, then: @escaping @MainActor (NoteTakerApp) -> Void) {
         phase = .saving
+        recordingCall = nil
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["call-ended"])
         updateStatusButton()
         DispatchQueue.global(qos: .userInitiated).async {
             session.stop()
@@ -222,6 +284,87 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
                 app.updateStatusButton()
             }
         }
+    }
+
+    // MARK: - Calls
+
+    private func callStarted(_ app: MeetingApp) {
+        Log.write("Call detected: \(app.name)")
+        if case .recording = phase, recordingCall == nil {
+            recordingCall = app // started recording just before the call was detected
+            return
+        }
+        guard case .idle = phase, !declinedCalls.contains(app.family) else { return }
+        callOffer = app
+        notify("\(app.name) is using your microphone", "Record this call with NoteTaker?",
+               id: "call-offer", category: "CALL_STARTED")
+        updateStatusButton()
+        rebuildMenuIfOpen()
+    }
+
+    private func callEnded(_ app: MeetingApp) {
+        Log.write("Call ended: \(app.name)")
+        declinedCalls.remove(app.family)
+        if callOffer?.family == app.family { clearCallOffer() }
+        if case .recording = phase, recordingCall?.family == app.family {
+            notify("\(app.name) call ended", "Stop recording and make notes?",
+                   id: "call-ended", category: "CALL_ENDED")
+        }
+        updateStatusButton()
+        rebuildMenuIfOpen()
+    }
+
+    @objc private func declineCallOffer() {
+        if let app = callOffer { declinedCalls.insert(app.family) }
+        clearCallOffer()
+        updateStatusButton()
+    }
+
+    private func clearCallOffer() {
+        callOffer = nil
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["call-offer"])
+    }
+
+    @objc private func toggleOfferToRecordCalls() {
+        let enabled = !UserDefaults.standard.bool(forKey: Defaults.offerToRecordCalls)
+        UserDefaults.standard.set(enabled, forKey: Defaults.offerToRecordCalls)
+        if enabled {
+            calls.start()
+        } else {
+            calls.stop()
+            clearCallOffer()
+            updateStatusButton()
+        }
+    }
+
+    // MARK: - Shortcut
+
+    private var hotKeyPreset: HotKeyPreset? {
+        HotKeyPreset.with(id: UserDefaults.standard.string(forKey: Defaults.hotKey) ?? HotKeyPreset.defaultID)
+    }
+
+    private func setUpHotKey() {
+        hotKey = nil
+        hotKeyUnavailable = false
+        guard let preset = hotKeyPreset else { return }
+        hotKey = HotKey(preset) { MainActor.assumeIsolated { NoteTakerApp.shared?.toggleRecordingFromShortcut() } }
+        if hotKey == nil {
+            hotKeyUnavailable = true
+            Log.write("Shortcut \(preset.label) is already used by another app")
+        }
+    }
+
+    @objc private func chooseHotKey(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        UserDefaults.standard.set(id, forKey: Defaults.hotKey)
+        setUpHotKey()
+    }
+
+    /// Shows the shortcut next to Start Recording / Stop & Summarize.
+    private func applyShortcut(to item: NSMenuItem) {
+        guard let preset = hotKeyPreset, hotKey != nil else { return }
+        item.keyEquivalent = preset.key
+        item.keyEquivalentModifierMask = preset.modifiers
     }
 
     // MARK: - Processing queue
@@ -444,23 +587,46 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
     // MARK: - Notifications
 
-    private func notify(_ title: String, _ body: String, open path: URL? = nil) {
+    private func notify(_ title: String, _ body: String, open path: URL? = nil,
+                        id: String = UUID().uuidString, category: String? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         if let path { content.userInfo = ["path": path.path] }
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        if let category { content.categoryIdentifier = category }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let path = response.notification.request.content.userInfo["path"] as? String {
-            DispatchQueue.main.async { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+        let action = response.actionIdentifier
+        let content = response.notification.request.content
+        let category = content.categoryIdentifier
+        let path = content.userInfo["path"] as? String
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                NoteTakerApp.shared?.handleNotification(action: action, category: category, path: path)
+            }
         }
         completionHandler()
+    }
+
+    private func handleNotification(action: String, category: String, path: String?) {
+        switch action {
+        case "RECORD": beginRecording(sound: true)
+        case "NOT_NOW": declineCallOffer()
+        case "STOP": endRecording(sound: true)
+        case UNNotificationDefaultActionIdentifier:
+            if let path {
+                NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            } else if category == "CALL_STARTED" || category == "CALL_ENDED" {
+                statusItem.button?.performClick(nil) // show the menu
+            }
+        default:
+            break
+        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -499,6 +665,10 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
                 button.image = symbol("hourglass")
                 button.title = job.progress.map { " \(Int($0 * 100))%" } ?? ""
                 button.toolTip = "NoteTaker: \(job.status)"
+            } else if let offer = callOffer {
+                button.image = symbol("record.circle")
+                button.title = " Record?"
+                button.toolTip = "NoteTaker: \(offer.name) call detected"
             } else {
                 button.image = symbol(lastFailure == nil ? "waveform" : "exclamationmark.triangle")
                 button.title = ""
@@ -537,7 +707,16 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         switch phase {
         case .idle:
             menu.addItem(.separator())
-            menu.addItem(actionItem("Start Recording", #selector(startRecording), symbol: "record.circle"))
+            if let offer = callOffer {
+                let record = actionItem("Record This \(offer.name) Call", #selector(startRecording), symbol: "record.circle.fill")
+                applyShortcut(to: record)
+                menu.addItem(record)
+                menu.addItem(actionItem("Not Now", #selector(declineCallOffer), indent: 1))
+            } else {
+                let start = actionItem("Start Recording", #selector(startRecording), symbol: "record.circle")
+                applyShortcut(to: start)
+                menu.addItem(start)
+            }
         case .starting:
             menu.addItem(disabledItem("Waiting for audio permissions…", indent: 1))
         case .recording(let session):
@@ -546,7 +725,9 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             menu.addItem(othersLevelItem!)
             menu.addItem(micLevelItem!)
             menu.addItem(.separator())
-            menu.addItem(actionItem("Stop & Summarize", #selector(stopAndSummarize), symbol: "stop.circle"))
+            let stop = actionItem("Stop & Summarize", #selector(stopAndSummarize), symbol: "stop.circle")
+            applyShortcut(to: stop)
+            menu.addItem(stop)
             menu.addItem(actionItem("Discard Recording…", #selector(discardRecording), symbol: "trash"))
         case .saving:
             break
@@ -612,6 +793,11 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         menu.addItem(.separator())
         menu.addItem(summariesMenuItem())
         menu.addItem(transcriptionMenuItem())
+        menu.addItem(shortcutMenuItem())
+        let offer = actionItem("Offer to Record Calls", #selector(toggleOfferToRecordCalls))
+        offer.state = UserDefaults.standard.bool(forKey: Defaults.offerToRecordCalls) ? .on : .off
+        offer.toolTip = "When Zoom, Teams, Meet, FaceTime and other call apps start using the microphone"
+        menu.addItem(offer)
         let login = actionItem("Open at Login", #selector(toggleOpenAtLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -681,9 +867,62 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             submenu.addItem(item)
         }
         submenu.addItem(.separator())
+        var speakersTitle = "Separate Speakers on the Call"
+        if info.speakerSeparation == "not installed" { speakersTitle += " · needs sherpa-onnx" }
+        let speakers = actionItem(speakersTitle, #selector(toggleSeparateSpeakers))
+        speakers.state = info.separateSpeakers && info.speakerSeparation != "not installed" ? .on : .off
+        speakers.toolTip = "Labels each voice on the call as Speaker 1, Speaker 2… instead of \"Them\""
+        submenu.addItem(speakers)
+        submenu.addItem(.separator())
         submenu.addItem(actionItem("Edit Settings File…", #selector(editSettingsFile)))
         parent.submenu = submenu
         return parent
+    }
+
+    private func shortcutMenuItem() -> NSMenuItem {
+        let current = UserDefaults.standard.string(forKey: Defaults.hotKey) ?? HotKeyPreset.defaultID
+        let label = hotKeyPreset.map { hotKeyUnavailable ? "\($0.label) (unavailable)" : $0.label } ?? "Off"
+        let parent = NSMenuItem(title: "Recording Shortcut: \(label)", action: nil, keyEquivalent: "")
+        parent.image = symbol("keyboard")
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        if hotKeyUnavailable {
+            submenu.addItem(disabledItem("Another app uses this shortcut; pick another"))
+            submenu.addItem(.separator())
+        }
+        for preset in HotKeyPreset.all {
+            let item = actionItem(preset.label, #selector(chooseHotKey(_:)))
+            item.representedObject = preset.id
+            item.state = preset.id == current ? .on : .off
+            submenu.addItem(item)
+        }
+        let off = actionItem("Off", #selector(chooseHotKey(_:)))
+        off.representedObject = HotKeyPreset.offID
+        off.state = current == HotKeyPreset.offID ? .on : .off
+        submenu.addItem(off)
+        submenu.addItem(.separator())
+        submenu.addItem(disabledItem("Starts or stops a recording from any app"))
+        parent.submenu = submenu
+        return parent
+    }
+
+    @objc private func toggleSeparateSpeakers() {
+        if info.speakerSeparation == "not installed" {
+            let command = "\(paths.python?.path ?? "python3") -m pip install sherpa-onnx"
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Speaker separation needs one more package"
+            alert.informativeText = "Run this in Terminal, then reopen the NoteTaker menu:\n\n\(command)\n\n"
+                + "It runs on this Mac. Two small voice models (about 33 MB) download the first time it's used."
+            alert.addButton(withTitle: "Copy Command")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(command, forType: .string)
+            }
+            return
+        }
+        saveSetting("separate_speakers", info.separateSpeakers ? "false" : "true")
     }
 
     private func rebuildMenuIfOpen() {
@@ -701,7 +940,9 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
     private func headerTitle() -> String {
         switch phase {
-        case .idle: return currentJob == nil ? "NoteTaker · Ready" : "NoteTaker"
+        case .idle:
+            if let offer = callOffer { return "\(offer.name) call in progress" }
+            return currentJob == nil ? "NoteTaker · Ready" : "NoteTaker"
         case .starting: return "Starting…"
         case .recording(let session): return "Recording · \(Format.clock(session.elapsed))"
         case .saving: return "Saving recording…"
@@ -716,10 +957,9 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     }
 
     private func jobTitle(_ job: PipelineJob) -> String {
-        if job.status.hasPrefix("Transcribing"), let progress = job.progress {
-            return "Transcribing… \(Int(progress * 100))%"
-        }
-        return job.status
+        guard let progress = job.progress else { return job.status }
+        let stage = job.status.hasSuffix("…") ? String(job.status.dropLast()) : job.status
+        return "\(stage)… \(Int(progress * 100))%"
     }
 
     private func actionItem(_ title: String, _ action: Selector, symbol name: String? = nil,
