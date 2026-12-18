@@ -28,7 +28,10 @@ struct ActionItem: Equatable {
         }
         var owner: String?
         if let separator = rest.range(of: " — ", options: .backwards) {
-            let candidate = rest[separator.upperBound...].trimmingCharacters(in: .whitespaces)
+            // "— Priya (by tomorrow)": the owner is the name; the bracketed note stays in the line.
+            let candidate = rest[separator.upperBound...]
+                .replacingOccurrences(of: #"\s*\([^()]*\)\s*$"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
             let words = candidate.split(whereSeparator: \.isWhitespace).count
             if (1...5).contains(words) {
                 owner = candidate

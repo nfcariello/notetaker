@@ -40,6 +40,12 @@ private func lines(_ text: String) -> [String] { text.components(separatedBy: "\
         #expect(ActionItem.parse("- not a task", at: 0) == nil)
     }
 
+    @Test func ownerDropsTrailingNote() throws {
+        let item = try #require(ActionItem.parse("- [ ] Share the mock-ups — Priya Nair (by tomorrow morning) · due 2026-12-19", at: 0))
+        #expect(item.task == "Share the mock-ups" && item.owner == "Priya Nair" && item.due == "2026-12-19")
+        #expect(ActionItem.parse("- [ ] Submit the build — Speaker 1 (by Monday)", at: 0)?.owner == "Speaker 1")
+    }
+
     @Test func formatRoundTrips() throws {
         let line = ActionItem.format(task: "Send the budget", owner: "You", due: "2026-12-19", done: false)
         #expect(line == "- [ ] Send the budget — You · due 2026-12-19")
