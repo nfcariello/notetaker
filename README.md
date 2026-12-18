@@ -18,9 +18,12 @@ Records any call, transcribes it with Whisper, and writes structured notes with 
 - **Knows who said what.** Your mic and the call are recorded separately, so your lines
   are always labeled **You**. Voices on the call are told apart as **Speaker 1**,
   **Speaker 2**…, and the summary uses people's names when the conversation reveals them.
-- **Offers to record when a call starts.** When Zoom, Teams, Meet, FaceTime or another
-  call app starts using the microphone, NoteTaker offers to record. When the call ends,
-  it offers to stop and write the notes.
+- **Offers to record when a call starts.** When Zoom, Microsoft Teams, Google Meet,
+  FaceTime or another call app starts using the microphone, a small pop-up offers to
+  record. When the call ends, it offers to stop and write the notes. Works with the
+  Teams and Zoom apps and with calls in Chrome, Safari, Edge, Arc, Firefox and Brave.
+- **Records the right microphone.** By default it uses the same mic as your call (say,
+  the headset you picked in Teams), and follows the call if you switch. Or choose one.
 - **A keyboard shortcut** (⌃⌥⌘R by default) starts and stops recording from any app.
 - **Doesn't lose meetings.** If Ollama is off, you still get the transcript. If the app
   quits mid-meeting or processing fails, the audio is kept so you can retry.
@@ -54,11 +57,13 @@ Records any call, transcribes it with Whisper, and writes structured notes with 
 2. While recording, the menu shows live levels for **Others** and **You**, so you can
    check that both come through.
 3. **Stop & Summarize** when the meeting ends (or press the shortcut again, or click
-   **Stop & Summarize** in the "call ended" notification). When the note is ready, a
+   **Stop & Summarize** in the "call ended" pop-up). When the note is ready, a
    notification appears; click it to open the note.
 
-> **Tip:** to keep call offers on screen until you answer them, set NoteTaker's
-> notification style to **Alerts** in System Settings → Notifications → NoteTaker.
+The call pop-ups are drawn by NoteTaker itself, so they show up whatever your
+notification settings are, including over a full-screen call. They never take keyboard
+focus, so you can keep typing in the meeting chat. If macOS has NoteTaker's
+notifications turned off, the menu says so and links to the setting.
 
 Notes are Markdown files in `~/Documents/NoteTaker`, named like
 `2026-12-17 1400 Website Redesign Budget Review.md`. Find them under **Recent Notes**
@@ -78,6 +83,10 @@ The menu covers the common choices:
   `large-v3` is the most accurate, and `turbo` / `large-v3` handle languages other
   than English. Models download once, on first use. **Separate Speakers on the Call**
   turns voice separation on or off.
+- **Microphone ▸** picks what records your voice. **Automatic** uses the same mic as
+  your call app, otherwise the system default. If you pick a mic and unplug it,
+  NoteTaker uses the system default until it's back, then switches back. You can
+  switch mid-recording.
 - **Recording Shortcut ▸** picks the global shortcut (or turns it off).
 - **Offer to Record Calls** turns call detection on or off.
 
@@ -117,7 +126,7 @@ to your Ollama server, plus one-time model downloads: Whisper's from OpenAI's mo
 host, and the two speaker-separation models (about 33 MB) from the
 [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases) on GitHub,
 checked against pinned SHA-256 hashes. Call detection only reads which apps are
-using the microphone; it never listens to them. Make sure the people in your
+using the microphone, and which microphone; it never listens to them. Make sure the people in your
 meetings know you're recording.
 
 ## Build from source
@@ -180,9 +189,11 @@ notetaker/              the pipeline (Python)
   and WeSpeaker voice embeddings (the same pair pyannote 3.1 uses), run through
   [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Lines split wherever the
   speaker changes.
-- **Call detection:** Core Audio reports which processes are using the microphone.
-  When a known call app or browser holds it for a few seconds, NoteTaker offers to
-  record. Other apps, such as Siri, are ignored.
+- **Call detection:** Core Audio reports which processes are using the microphone,
+  and which one. Calls often run in a helper process (Chrome's audio service, Teams'
+  media host, WebKit's GPU process), so each one is traced back to the app that owns
+  it. When a known call app holds the mic for 4 seconds (a browser, 10), NoteTaker
+  offers to record. Other apps, such as Siri or dictation, are ignored.
 - When you stop, the app runs `python3 -m notetaker process <recording>`. The pipeline
   mixes the tracks with ffmpeg, transcribes them with Whisper, works out who said
   what, then asks Ollama for the notes. Progress comes back to the menu line by line.
@@ -192,8 +203,11 @@ notetaker/              the pipeline (Python)
 - **The Others meter stays empty while people are talking.** Allow NoteTaker under
   **System Settings → Privacy & Security → Screen & System Audio Recording**, then
   start a new recording.
-- **The You meter stays empty.** Allow NoteTaker under **Microphone**, and check the
-  input device in System Settings → Sound.
+- **The You meter stays empty or your voice is faint.** Allow NoteTaker under
+  **Microphone**. While recording, the menu shows which mic it's using next to
+  **You**; pick another under **Microphone ▸**.
+- **No pop-up when a call starts.** Check that **Offer to Record Calls** is on. Calls
+  in a browser need about 10 seconds of mic use before the pop-up appears.
 - **The menu shows a warning** (Ollama not reachable, model missing, ffmpeg or Whisper
   missing). The warning says what to do. **Show Log** opens the log, which records
   each step.

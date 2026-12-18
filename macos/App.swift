@@ -29,6 +29,8 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private enum Defaults {
         static let hotKey = "HotKey"
         static let offerToRecordCalls = "OfferToRecordCalls"
+        static let microphone = "MicrophoneUID"        // "" = automatic
+        static let microphoneName = "MicrophoneName"   // shown while it's unplugged
     }
 
     private enum Phase {
@@ -59,6 +61,8 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private var recordingCall: MeetingApp?       // the call app in use when recording started
     private var hotKey: HotKey?
     private var hotKeyUnavailable = false
+    private let prompt = PromptPanel()
+    private var notificationsMuted = false
 
     // Menu items updated live while the menu is open.
     private var headerItem: NSMenuItem?
@@ -102,17 +106,9 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
-        center.setNotificationCategories([
-            UNNotificationCategory(identifier: "CALL_STARTED", actions: [
-                UNNotificationAction(identifier: "RECORD", title: "Record", options: []),
-                UNNotificationAction(identifier: "NOT_NOW", title: "Not Now", options: []),
-            ], intentIdentifiers: [], options: []),
-            UNNotificationCategory(identifier: "CALL_ENDED", actions: [
-                UNNotificationAction(identifier: "STOP", title: "Stop & Summarize", options: []),
-                UNNotificationAction(identifier: "KEEP", title: "Keep Recording", options: []),
-            ], intentIdentifiers: [], options: []),
-        ])
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { NoteTakerApp.shared?.checkNotificationSettings() } }
+        }
 
         UserDefaults.standard.register(defaults: [
             Defaults.hotKey: HotKeyPreset.defaultID,
@@ -121,7 +117,19 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         setUpHotKey()
         calls.onCallStarted = { app in MainActor.assumeIsolated { NoteTakerApp.shared?.callStarted(app) } }
         calls.onCallEnded = { app in MainActor.assumeIsolated { NoteTakerApp.shared?.callEnded(app) } }
+        calls.onCallMicrophoneChanged = { app, device in
+            MainActor.assumeIsolated { NoteTakerApp.shared?.callMicrophoneChanged(app, device) }
+        }
         if UserDefaults.standard.bool(forKey: Defaults.offerToRecordCalls) { calls.start() }
+
+        // Developer check: `--selftest-prompt` shows the call prompt without a call.
+        if CommandLine.arguments.contains("--selftest-prompt") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                MainActor.assumeIsolated {
+                    NoteTakerApp.shared?.callStarted(MeetingApp(name: "Microsoft Teams", family: "selftest", isBrowser: false))
+                }
+            }
+        }
 
         let timer = Timer(timeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated { NoteTakerApp.shared?.tick() }
@@ -213,7 +221,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         updateStatusButton()
 
         let folder = paths.recordingsDir.appendingPathComponent(Format.sessionFolder.string(from: Date()), isDirectory: true)
-        CaptureSession.start(in: folder) { result in
+        CaptureSession.start(in: folder, microphone: microphoneToRecord()) { result in
             onMain {
                 guard let app = NoteTakerApp.shared else { return }
                 switch result {
@@ -272,7 +280,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private func finishRecording(_ session: CaptureSession, then: @escaping @MainActor (NoteTakerApp) -> Void) {
         phase = .saving
         recordingCall = nil
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["call-ended"])
+        prompt.close(kind: "call-ended")
         updateStatusButton()
         DispatchQueue.global(qos: .userInitiated).async {
             session.stop()
@@ -290,14 +298,23 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
     private func callStarted(_ app: MeetingApp) {
         Log.write("Call detected: \(app.name)")
-        if case .recording = phase, recordingCall == nil {
+        if case .recording(let session) = phase, recordingCall == nil {
             recordingCall = app // started recording just before the call was detected
+            if automaticMicrophone, let device = calls.microphone(for: app) {
+                Log.write("Microphone: matching \(app.name)")
+                session.microphone?.use(device.uid)
+            }
             return
         }
         guard case .idle = phase, !declinedCalls.contains(app.family) else { return }
         callOffer = app
-        notify("\(app.name) is using your microphone", "Record this call with NoteTaker?",
-               id: "call-offer", category: "CALL_STARTED")
+        let title = app.isBrowser ? "Call detected in \(app.name)" : "\(app.name) call detected"
+        var message = "Record it and get notes when it ends?"
+        if let preset = hotKeyPreset, hotKey != nil { message += " (\(preset.label))" }
+        prompt.show(kind: "call-offer", title: title, message: message,
+                    primary: .init(title: "Record") { NoteTakerApp.shared?.beginRecording(sound: true) },
+                    secondary: .init(title: "Not Now") { NoteTakerApp.shared?.declineCallOffer() },
+                    dismissAfter: 120, screen: statusItem.button?.window?.screen)
         updateStatusButton()
         rebuildMenuIfOpen()
     }
@@ -307,8 +324,11 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         declinedCalls.remove(app.family)
         if callOffer?.family == app.family { clearCallOffer() }
         if case .recording = phase, recordingCall?.family == app.family {
-            notify("\(app.name) call ended", "Stop recording and make notes?",
-                   id: "call-ended", category: "CALL_ENDED")
+            prompt.show(kind: "call-ended", title: "\(app.name) call ended",
+                        message: "Stop recording and make notes now?",
+                        primary: .init(title: "Stop & Summarize") { NoteTakerApp.shared?.endRecording(sound: true) },
+                        secondary: .init(title: "Keep Recording") {},
+                        screen: statusItem.button?.window?.screen)
         }
         updateStatusButton()
         rebuildMenuIfOpen()
@@ -322,7 +342,113 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
     private func clearCallOffer() {
         callOffer = nil
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["call-offer"])
+        prompt.close(kind: "call-offer")
+    }
+
+    /// In automatic mode, follow the call app when it switches microphones.
+    private func callMicrophoneChanged(_ app: MeetingApp, _ device: InputDevice) {
+        guard case .recording(let session) = phase, automaticMicrophone, recordingCall?.family == app.family else { return }
+        Log.write("Microphone: \(app.name) switched microphones; following it")
+        session.microphone?.use(device.uid)
+    }
+
+    // MARK: - Microphone
+
+    private var chosenMicrophone: String { UserDefaults.standard.string(forKey: Defaults.microphone) ?? "" }
+    private var automaticMicrophone: Bool { chosenMicrophone.isEmpty }
+
+    /// The device to record: the one chosen in the menu; in automatic mode, the one
+    /// the call is using, else the system default (nil).
+    private func microphoneToRecord() -> String? {
+        if !automaticMicrophone { return chosenMicrophone }
+        guard let call = recordingCall else { return nil }
+        if let device = calls.microphone(for: call) {
+            Log.write("Microphone: matching \(call.name)")
+            return device.uid
+        }
+        Log.write("Microphone: couldn't tell which microphone \(call.name) uses; using the system default")
+        return nil
+    }
+
+    @objc private func chooseMicrophone(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String else { return }
+        UserDefaults.standard.set(uid, forKey: Defaults.microphone)
+        UserDefaults.standard.set(uid.isEmpty ? "" : sender.title, forKey: Defaults.microphoneName)
+        if case .recording(let session) = phase {
+            session.microphone?.use(uid.isEmpty ? recordingCall.flatMap { calls.microphone(for: $0)?.uid } : uid)
+        }
+    }
+
+    private func microphoneMenuItem() -> NSMenuItem {
+        let devices = AudioDevices.inputs()
+        let defaultDevice = AudioDevices.defaultInput()
+        let chosen = chosenMicrophone
+        let recordingDevice: InputDevice? = {
+            if case .recording(let session) = phase { return session.microphone?.device }
+            return nil
+        }()
+
+        let label: String
+        if let recordingDevice {
+            label = recordingDevice.name
+        } else if chosen.isEmpty {
+            label = "Automatic"
+        } else {
+            label = devices.first { $0.uid == chosen }?.name
+                ?? (UserDefaults.standard.string(forKey: Defaults.microphoneName) ?? "Unplugged") + " (not connected)"
+        }
+        let parent = NSMenuItem(title: "Microphone: \(label)", action: nil, keyEquivalent: "")
+        parent.image = symbol("mic")
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+
+        let automatic = actionItem("Automatic", #selector(chooseMicrophone(_:)))
+        automatic.representedObject = ""
+        automatic.state = chosen.isEmpty ? .on : .off
+        submenu.addItem(automatic)
+        submenu.addItem(disabledItem("Same microphone as your call app, otherwise the system default"
+            + (defaultDevice.map { " (\($0.name))" } ?? ""), indent: 1))
+        submenu.addItem(.separator())
+        for device in devices {
+            let item = actionItem(device.name, #selector(chooseMicrophone(_:)))
+            item.representedObject = device.uid
+            item.state = device.uid == chosen ? .on : .off
+            if device.uid == defaultDevice?.uid { item.toolTip = "The system default microphone" }
+            submenu.addItem(item)
+        }
+        if !chosen.isEmpty && !devices.contains(where: { $0.uid == chosen }) {
+            let missing = disabledItem((UserDefaults.standard.string(forKey: Defaults.microphoneName) ?? "Chosen microphone")
+                + " · not connected")
+            missing.state = .on
+            submenu.addItem(missing)
+            submenu.addItem(disabledItem("Recording uses the system default until it's back", indent: 1))
+        }
+        parent.submenu = submenu
+        return parent
+    }
+
+    // MARK: - Notification settings
+
+    /// macOS can leave an app's notifications set to "None"; then note-ready alerts
+    /// never show. Call prompts don't depend on this, but the menu says so.
+    private func checkNotificationSettings() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let muted = settings.authorizationStatus == .denied || settings.alertStyle == .none
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let app = NoteTakerApp.shared, app.notificationsMuted != muted else { return }
+                    app.notificationsMuted = muted
+                    if muted { Log.write("Notifications are turned off for NoteTaker in System Settings") }
+                    app.rebuildMenuIfOpen()
+                }
+            }
+        }
+    }
+
+    @objc private func openNotificationSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)")!
+        NSWorkspace.shared.open(url)
     }
 
     @objc private func toggleOfferToRecordCalls() {
@@ -587,46 +713,23 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
     // MARK: - Notifications
 
-    private func notify(_ title: String, _ body: String, open path: URL? = nil,
-                        id: String = UUID().uuidString, category: String? = nil) {
+    private func notify(_ title: String, _ body: String, open path: URL? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         if let path { content.userInfo = ["path": path.path] }
-        if let category { content.categoryIdentifier = category }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
-        let action = response.actionIdentifier
-        let content = response.notification.request.content
-        let category = content.categoryIdentifier
-        let path = content.userInfo["path"] as? String
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                NoteTakerApp.shared?.handleNotification(action: action, category: category, path: path)
-            }
+        if let path = response.notification.request.content.userInfo["path"] as? String {
+            DispatchQueue.main.async { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
         }
         completionHandler()
-    }
-
-    private func handleNotification(action: String, category: String, path: String?) {
-        switch action {
-        case "RECORD": beginRecording(sound: true)
-        case "NOT_NOW": declineCallOffer()
-        case "STOP": endRecording(sound: true)
-        case UNNotificationDefaultActionIdentifier:
-            if let path {
-                NSWorkspace.shared.open(URL(fileURLWithPath: path))
-            } else if category == "CALL_STARTED" || category == "CALL_ENDED" {
-                statusItem.button?.performClick(nil) // show the menu
-            }
-        default:
-            break
-        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -687,6 +790,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         refreshInfo()
+        checkNotificationSettings()
         rebuildMenu()
     }
 
@@ -721,7 +825,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             menu.addItem(disabledItem("Waiting for audio permissions…", indent: 1))
         case .recording(let session):
             othersLevelItem = disabledItem(levelTitle("Others", session.system?.meter, session: session), indent: 1)
-            micLevelItem = disabledItem(levelTitle("You", session.microphone?.meter, session: session), indent: 1)
+            micLevelItem = disabledItem(levelTitle(youLabel(session), session.microphone?.meter, session: session), indent: 1)
             menu.addItem(othersLevelItem!)
             menu.addItem(micLevelItem!)
             menu.addItem(.separator())
@@ -749,6 +853,13 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             }
             menu.addItem(actionItem("Privacy & Security Settings…", #selector(openPrivacySettings), indent: 1))
             menu.addItem(actionItem("Show Log", #selector(openLog), indent: 1))
+        }
+
+        if notificationsMuted {
+            menu.addItem(.separator())
+            menu.addItem(wrappedItem("Notifications are off for NoteTaker, so you won't see when notes are ready.",
+                                     symbol: "bell.slash"))
+            menu.addItem(actionItem("Notification Settings…", #selector(openNotificationSettings), indent: 1))
         }
 
         let pending = unprocessedRecordings()
@@ -791,6 +902,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         menu.addItem(actionItem("Open Notes Folder", #selector(openNotesFolder), symbol: "folder"))
 
         menu.addItem(.separator())
+        menu.addItem(microphoneMenuItem())
         menu.addItem(summariesMenuItem())
         menu.addItem(transcriptionMenuItem())
         menu.addItem(shortcutMenuItem())
@@ -933,7 +1045,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         headerItem?.title = headerTitle()
         if case .recording(let session) = phase {
             othersLevelItem?.title = levelTitle("Others", session.system?.meter, session: session)
-            micLevelItem?.title = levelTitle("You", session.microphone?.meter, session: session)
+            micLevelItem?.title = levelTitle(youLabel(session), session.microphone?.meter, session: session)
         }
         if let job = currentJob { jobItem?.title = jobTitle(job) }
     }
@@ -947,6 +1059,12 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         case .recording(let session): return "Recording · \(Format.clock(session.elapsed))"
         case .saving: return "Saving recording…"
         }
+    }
+
+    /// "You (MacBook Pro Microphone)", shortened so the menu stays narrow.
+    private func youLabel(_ session: CaptureSession) -> String {
+        guard let name = session.microphone?.device?.name else { return "You" }
+        return "You (\(name.count > 28 ? name.prefix(27) + "…" : name))"
     }
 
     private func levelTitle(_ label: String, _ meter: LevelMeter?, session: CaptureSession) -> String {

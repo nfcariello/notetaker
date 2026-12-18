@@ -448,44 +448,93 @@ final class SystemAudioCapture {
 
 final class MicrophoneCapture {
     let meter = LevelMeter()
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private let writer: WavWriter
     private let queue = DispatchQueue(label: "notetaker.microphone")
     private var resampler: MonoResampler?
     private var configObserver: NSObjectProtocol?
+    private var devicesListener: AudioObjectPropertyListenerBlock?
     private var stopped = false
 
-    init(url: URL) throws {
+    /// The microphone to record (nil: the system default). Only touched on `queue`.
+    private var preferredUID: String?
+    private let lock = NSLock()
+    private var current: InputDevice?
+
+    /// The microphone being recorded right now.
+    var device: InputDevice? { lock.withLock { current } }
+
+    init(url: URL, preferredUID: String?) throws {
         writer = try WavWriter(url: url, sampleRate: captureSampleRate)
+        self.preferredUID = preferredUID
         do {
-            try startEngine()
+            try startEngine(fresh: false)
         } catch {
             writer.close()
             try? FileManager.default.removeItem(at: url)
             throw error
         }
-        // Input device changed (AirPods connected, mic unplugged…): the engine
-        // stops itself, so reconnect to the new default input.
-        configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in
-            self?.queue.async { self?.restartEngine() }
+        // A chosen microphone that was unplugged comes back: switch back to it.
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.queue.async { self?.returnToPreferredDevice() }
+        }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener) == noErr {
+            devicesListener = listener
+        }
+    }
+
+    /// Switches microphones mid-recording (nil: the system default).
+    func use(_ uid: String?) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            // Already on it: the same choice, and (for a named device) actually recording from it.
+            if uid == self.preferredUID && (uid == nil || self.device?.uid == uid) { return }
+            self.preferredUID = uid
+            self.restartEngine(reason: "switching microphone", fresh: true)
         }
     }
 
     func stop() {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        if let devicesListener {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                                     mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, devicesListener)
+        }
         queue.sync {
             stopped = true
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
+            tearDownEngine()
         }
         queue.sync {} // let in-flight writes land
         writer.close()
     }
 
-    private func startEngine() throws {
+    /// Starts capturing from the chosen microphone. `fresh` builds a new engine,
+    /// which is needed to go back to following the system default. Pointing an
+    /// engine at another device makes it stop once to reconfigure; the restart
+    /// that follows reuses the engine, whose device is then already set.
+    private func startEngine(fresh: Bool) throws {
+        if fresh { engine = AVAudioEngine() }
+        let engine = self.engine
         let input = engine.inputNode
+        let device = resolveDevice()
+        // Pin the engine to a device only when one was chosen and is connected; left
+        // alone, the engine follows the system default (and its changes) by itself.
+        let pinned = preferredUID != nil && device?.uid == preferredUID
+        if pinned, let device, let unit = input.audioUnit {
+            var current = AudioDeviceID(kAudioObjectUnknown)
+            var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+            AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &current, &size)
+            if current != device.id {
+                var id = device.id
+                let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                                  kAudioUnitScope_Global, 0, &id, size)
+                guard status == noErr else { throw CaptureError("Couldn't use \(device.name) (error \(status)).") }
+            }
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw CaptureError("No microphone is available.")
@@ -500,17 +549,48 @@ final class MicrophoneCapture {
             input.removeTap(onBus: 0)
             throw error
         }
-        Log.write("Microphone: capturing at \(Int(format.sampleRate)) Hz, \(format.channelCount) ch")
+        lock.withLock { current = device }
+        // The device changed or went away (AirPods connected, mic unplugged…): the
+        // engine stops itself, so reconnect. Pinning a device also sends one of these
+        // right after starting while the engine keeps running; that one is ignored.
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self, weak engine] _ in
+            self?.queue.async {
+                guard let self, let engine, engine === self.engine, !engine.isRunning else { return }
+                self.restartEngine(reason: "input device changed", fresh: false)
+            }
+        }
+        Log.write("Microphone: \(device?.name ?? "system default"), \(Int(format.sampleRate)) Hz, \(format.channelCount) ch")
     }
 
-    private func restartEngine() {
-        guard !stopped else { return }
-        Log.write("Microphone: input device changed, reconnecting")
+    private func tearDownEngine() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = nil
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+    }
+
+    private func resolveDevice() -> InputDevice? {
+        if let uid = preferredUID {
+            if let device = AudioDevices.device(uid: uid) { return device }
+            Log.write("Microphone: the chosen microphone isn't connected; using the system default")
+        }
+        return AudioDevices.defaultInput()
+    }
+
+    private func returnToPreferredDevice() {
+        guard !stopped, let uid = preferredUID, device?.uid != uid, AudioDevices.device(uid: uid) != nil else { return }
+        restartEngine(reason: "chosen microphone is back", fresh: true)
+    }
+
+    private func restartEngine(reason: String, fresh: Bool) {
+        guard !stopped else { return }
+        Log.write("Microphone: \(reason), reconnecting")
+        tearDownEngine()
         for attempt in 1...6 {
             do {
-                try startEngine()
+                try startEngine(fresh: fresh || attempt > 1)
                 return
             } catch {
                 Log.write("Microphone: reconnect attempt \(attempt) failed: \(error.localizedDescription)")
@@ -562,17 +642,20 @@ final class CaptureSession: @unchecked Sendable {
 
     /// Asks for system audio and microphone access if needed, then starts both
     /// tracks. Succeeds if at least one track is recording.
-    static func start(in directory: URL, completion: @escaping (Result<CaptureSession, Error>) -> Void) {
+    /// `microphone`: the device UID to record from, or nil for the system default.
+    static func start(in directory: URL, microphone: String?,
+                      completion: @escaping (Result<CaptureSession, Error>) -> Void) {
         SystemAudioPermission.request { systemAllowed in
             AVCaptureDevice.requestAccess(for: .audio) { micAllowed in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    completion(begin(in: directory, systemAllowed: systemAllowed, micAllowed: micAllowed))
+                    completion(begin(in: directory, microphone: microphone,
+                                     systemAllowed: systemAllowed, micAllowed: micAllowed))
                 }
             }
         }
     }
 
-    private static func begin(in directory: URL, systemAllowed: Bool, micAllowed: Bool)
+    private static func begin(in directory: URL, microphone: String?, systemAllowed: Bool, micAllowed: Bool)
         -> Result<CaptureSession, Error> {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -593,7 +676,8 @@ final class CaptureSession: @unchecked Sendable {
         }
         if micAllowed {
             do {
-                session.microphone = try MicrophoneCapture(url: directory.appendingPathComponent("mic.wav"))
+                session.microphone = try MicrophoneCapture(url: directory.appendingPathComponent("mic.wav"),
+                                                           preferredUID: microphone)
             } catch {
                 session.issues.append("Your microphone can't be recorded: \(error.localizedDescription)")
                 Log.write("Microphone failed: \(error.localizedDescription)")
