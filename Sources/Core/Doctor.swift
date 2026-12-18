@@ -15,6 +15,7 @@ enum SetupFix: Codable, Equatable {
     case changeServer
     case pullChatModel(String)
     case chooseChatModel
+    case rebuildIndex
 
     var hint: String {
         switch self {
@@ -25,6 +26,7 @@ enum SetupFix: Codable, Equatable {
         case .changeServer: return "point NoteTaker at another server: Summaries ▸ Change Server… (ollama_url)"
         case .pullChatModel(let name): return "download \(name): ollama pull \(name) (or NoteTaker doctor --install)"
         case .chooseChatModel: return "choose an installed model under Summaries (ollama_model)"
+        case .rebuildIndex: return "rebuild it: NoteTaker reindex (or Rebuild Index in Setup)"
         }
     }
 }
@@ -223,6 +225,16 @@ enum Doctor {
         if !isWritable(settings.notesDir) {
             notes.state = .missing
             notes.detail = "Can't save notes in \(abbreviate(settings.notesDir.path))"
+        } else {
+            do {
+                let index = try NoteIndex(url: settings.indexFile)
+                _ = try index.sync(notesDir: settings.notesDir)
+                notes.detail += " · \(try index.count(.all)) notes indexed"
+            } catch {
+                notes.state = .degraded
+                notes.detail += " · the search index can't be opened"
+                notes.fixes = [.rebuildIndex]
+            }
         }
         checks.append(notes)
 
@@ -283,11 +295,25 @@ enum Doctor {
                         if steps.exchange(step) != step { log("  \(status) \(step * 10)%") }
                     }
                     log("  done")
+                case .rebuildIndex:
+                    log("Rebuilt the search index: \(try rebuildIndex(settings: settings)) notes")
                 default:
                     continue
                 }
             }
         }
+    }
+
+    /// Deletes the search index and builds it again from the notes. Returns how many notes it holds.
+    @discardableResult
+    static func rebuildIndex(settings: Settings) throws -> Int {
+        for suffix in ["", "-wal", "-shm"] {
+            let url = URL(fileURLWithPath: settings.indexFile.path + suffix)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+        let index = try NoteIndex(url: settings.indexFile)
+        _ = try index.sync(notesDir: settings.notesDir)
+        return try index.count(.all)
     }
 
     private static func download(_ file: ModelFile, name: String, store: ModelStore,

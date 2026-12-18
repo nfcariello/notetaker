@@ -454,6 +454,45 @@ func sine(_ seconds: Double, amplitude: Float = 0.3) -> [Float] {
         #expect(lines.first?.hasPrefix("ERROR ") == true)
     }
 
+    @Test func cliReindexAndSearch() throws {
+        let f = try ProcessorFixture()
+        try FileManager.default.createDirectory(at: f.settings.notesDir, withIntermediateDirectories: true)
+        try writeNote(organizedNote(title: "Budget review", body: "## Summary\nNumbers.", transcript: "x"), "budget.md", in: f.settings.notesDir)
+        try writeNote(organizedNote(title: "Weekly sync", body: "## Summary\nPlans.", transcript: "y"), "weekly.md", in: f.settings.notesDir)
+        var lines: [String] = []
+        #expect(CLI.run(["NoteTaker", "reindex"], environment: f.home.environment, out: { lines.append($0) }) == 0)
+        #expect(lines == ["Indexed 2 notes (2 added, 0 updated, 0 removed)"])
+        lines = []
+        #expect(CLI.run(["NoteTaker", "search", "budget"], environment: f.home.environment, out: { lines.append($0) }) == 0)
+        #expect(lines.count == 1)
+        #expect(lines.first?.hasPrefix("Budget review\t") == true && lines.first?.hasSuffix("budget.md") == true)
+        lines = []
+        #expect(CLI.run(["NoteTaker", "search", "zebra"], environment: f.home.environment, out: { lines.append($0) }) == 0)
+        #expect(lines == ["No matches"])
+    }
+
+    @Test func cliOrganizeAllUsesOrganizer() throws {
+        let f = try ProcessorFixture()
+        try FileManager.default.createDirectory(at: f.settings.notesDir, withIntermediateDirectories: true)
+        let note = try writeNote(version04Note(), "one.md", in: f.settings.notesDir)
+        let organizer = FakeOrganizer()
+        var lines: [String] = []
+        #expect(CLI.run(["NoteTaker", "organize", "--all"], environment: f.home.environment, out: { lines.append($0) },
+                        makeOrganizer: { _ in organizer }) == 0)
+        #expect(lines.count == 1)
+        #expect(lines.first?.hasPrefix("Organized 1 of 1 notes; backup in ") == true)
+        #expect(try String(contentsOf: note, encoding: .utf8).hasPrefix("---\n"))
+    }
+
+    @Test func cliUsageListsNewCommands() {
+        var lines: [String] = []
+        #expect(CLI.run(["NoteTaker", "nope"], environment: [:], out: { lines.append($0) }) == 64)
+        for command in ["reindex", "search", "organize"] {
+            #expect(lines.first?.contains(command) == true)
+            #expect(CLI.handles(["NoteTaker", command]))
+        }
+    }
+
     @Test func handlesOnlyCommands() {
         #expect(CLI.handles(["NoteTaker", "process", "/x"]))
         #expect(CLI.handles(["NoteTaker", "pending"]))

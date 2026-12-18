@@ -189,6 +189,30 @@ extension SetupReport {
         #expect(report.blocking)
     }
 
+    @Test func doctorFlagsBrokenIndex() async throws {
+        let f = try DoctorFixture()
+        try FileManager.default.createDirectory(at: f.settings.indexFile, withIntermediateDirectories: true)
+        let report = await f.run()
+        #expect(report.check("notes-folder").state == .degraded)
+        #expect(report.check("notes-folder").fixes == [.rebuildIndex])
+        #expect(!report.blocking)
+    }
+
+    @Test func installRebuildsIndex() async throws {
+        let f = try DoctorFixture()
+        try FileManager.default.createDirectory(at: f.settings.notesDir, withIntermediateDirectories: true)
+        try writeNote(organizedNote(title: "One"), "one.md", in: f.settings.notesDir)
+        try FileManager.default.createDirectory(at: f.settings.indexFile, withIntermediateDirectories: true)
+        let broken = await f.run()
+        var log: [String] = []
+        try await Doctor.install(broken, settings: f.settings, store: f.store,
+                                 client: OllamaClient(baseURL: f.settings.ollamaURL, session: StubURLProtocol.session())) { log.append($0) }
+        let fixed = await f.run()
+        #expect(fixed.check("notes-folder").state == .ready)
+        #expect(fixed.check("notes-folder").detail.hasSuffix(" · 1 notes indexed"))
+        #expect(log.contains("Rebuilt the search index: 1 notes"))
+    }
+
     @Test func textFormat() async throws {
         let f = try DoctorFixture(server: "http://localhost:1", serverUp: false, speechInstalled: false)
         let text = Doctor.text(await f.run())

@@ -4,7 +4,7 @@ import Foundation
 /// `NoteTaker process <session>` as a child process for each recording and reads
 /// its STATUS / PROGRESS / RESULT / ERROR lines.
 enum CLI {
-    static let commands: Set<String> = ["process", "pending", "set", "doctor"]
+    static let commands: Set<String> = ["process", "pending", "set", "doctor", "reindex", "search", "organize"]
 
     static func handles(_ args: [String]) -> Bool {
         args.count >= 2 && commands.contains(args[1])
@@ -17,7 +17,8 @@ enum CLI {
     }
 
     static func run(_ args: [String], environment: [String: String], out: @escaping (String) -> Void,
-                    makeProcessor: @escaping (Settings) -> SessionProcessor = productionProcessor) -> Int32 {
+                    makeProcessor: @escaping (Settings) -> SessionProcessor = productionProcessor,
+                    makeOrganizer: @escaping (Settings) -> Organizing? = productionOrganizer) -> Int32 {
         let rest = Array(args.dropFirst(2))
         switch args.count >= 2 ? args[1] : "" {
         case "process" where rest.count == 1:
@@ -43,9 +44,70 @@ enum CLI {
             }
         case "doctor" where rest.isEmpty || rest == ["--json"] || rest == ["--install"]:
             return doctor(json: rest == ["--json"], install: rest == ["--install"], environment: environment, out: out)
+        case "reindex" where rest.isEmpty:
+            do {
+                let settings = try Settings.load(environment: environment)
+                let index = try NoteIndex(url: settings.indexFile)
+                let report = try index.sync(notesDir: settings.notesDir)
+                out("Indexed \(try index.count(.all)) notes (\(report.added) added, \(report.updated) updated, \(report.removed) removed)")
+                report.skipped.forEach { out("Skipped \($0)") }
+                return 0
+            } catch {
+                out("ERROR \(oneLine(error))")
+                return 1
+            }
+        case "search" where !rest.isEmpty:
+            do {
+                let settings = try Settings.load(environment: environment)
+                let index = try NoteIndex(url: settings.indexFile)
+                _ = try index.sync(notesDir: settings.notesDir)
+                let hits = try index.search(rest.joined(separator: " "))
+                if hits.isEmpty { out("No matches") }
+                hits.forEach { out("\($0.note.title)\t\($0.note.path)") }
+                return 0
+            } catch {
+                out("ERROR \(oneLine(error))")
+                return 1
+            }
+        case "organize" where rest.count == 1:
+            return organize(rest[0], environment: environment, out: out, makeOrganizer: makeOrganizer)
         default:
-            out("usage: NoteTaker process <session-folder> | pending | set <key> <value> | doctor [--json | --install]")
+            out("usage: NoteTaker process <session-folder> | pending | set <key> <value> | doctor [--json | --install]"
+                + " | reindex | search <words…> | organize <note.md> | organize --all")
             return 64
+        }
+    }
+
+    static func productionOrganizer(_ settings: Settings) -> Organizing? {
+        Extractor(client: OllamaClient(baseURL: settings.ollamaURL), settings: settings)
+    }
+
+    /// Adds properties to one note, or to every note without them (after a backup).
+    private static func organize(_ target: String, environment: [String: String], out: @escaping (String) -> Void,
+                                 makeOrganizer: @escaping (Settings) -> Organizing?) -> Int32 {
+        let outcome: Result<(lines: [String], ok: Bool), Error> = waitFor {
+            let settings = try Settings.load(environment: environment)
+            let store = try LibraryStore(settings: settings, organizer: makeOrganizer(settings))
+            if target == "--all" {
+                let report = try await store.organizeAll { _, _ in }
+                let total = report.organized + report.failed.count
+                var lines = ["Organized \(report.organized) of \(total) notes"
+                             + (report.backup.map { "; backup in \($0.path)" } ?? "")]
+                lines += report.failed.map { "Couldn't organize \($0)" }
+                return (lines, report.failed.isEmpty)
+            }
+            let url = URL(fileURLWithPath: target)
+            _ = try await store.refresh()
+            try await store.organize(path: url.path)
+            return (["Organized \(url.lastPathComponent)"], true)
+        }
+        switch outcome {
+        case .success(let result):
+            result.lines.forEach(out)
+            return result.ok ? 0 : 1
+        case .failure(let error):
+            out("ERROR \(oneLine(error))")
+            return 1
         }
     }
 

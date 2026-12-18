@@ -73,6 +73,10 @@ final class SetupModel: ObservableObject {
                 }
             case .chooseChatModel:
                 return  // the row shows a menu of installed models instead (see choose(chatModel:))
+            case .rebuildIndex:
+                busy[checkID] = .some(nil)
+                defer { busy[checkID] = nil }
+                try Doctor.rebuildIndex(settings: try settings())
             }
         } catch {
             errors[checkID] = error.localizedDescription
@@ -223,6 +227,7 @@ private struct CheckRow: View {
             let size = ModelCatalog.chatRecommendations.first { $0.name == name }.map { " (\(Doctor.size($0.downloadBytes)))" }
             return "Download \(name)\(size ?? "")"
         case .chooseChatModel: return "Choose Model"
+        case .rebuildIndex: return "Rebuild Index"
         }
     }
 
