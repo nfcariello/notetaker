@@ -12,6 +12,10 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private static var terminationSignal: DispatchSourceSignal?
 
     static func main() {
+        // `NoteTaker process|pending|set …`: command-line work, no menu bar app.
+        if CLI.handles(CommandLine.arguments) {
+            exit(CLI.run(CommandLine.arguments))
+        }
         // Temporary (removed in Task 11): proves the bundled engines load.
         if CommandLine.arguments.contains("--version-probe") {
             print("whisper.cpp: \(EngineInfo.whisperSystemInfo())")

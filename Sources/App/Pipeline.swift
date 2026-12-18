@@ -5,7 +5,7 @@
 
 import Foundation
 
-struct NoteResult {
+struct FinishedNote {
     let path: URL
     let title: String
     let warnings: [String]
@@ -53,7 +53,7 @@ final class PipelineJob {
     }
 
     func run(paths: AppPaths, onUpdate: @escaping () -> Void,
-             completion: @escaping (Result<NoteResult, PipelineError>) -> Void) {
+             completion: @escaping (Result<FinishedNote, PipelineError>) -> Void) {
         guard let python = paths.python else {
             completion(.failure(.failed("python3 wasn't found.")))
             return
@@ -69,7 +69,7 @@ final class PipelineJob {
         process.standardError = logHandle ?? FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
 
-        var result: NoteResult?
+        var result: FinishedNote?
         var errorMessage: String?
         var buffer = Data()
         let finished = DispatchGroup()
@@ -85,7 +85,7 @@ final class PipelineJob {
                 if let data = payload.data(using: .utf8),
                    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let path = json["note_path"] as? String {
-                    result = NoteResult(path: URL(fileURLWithPath: path),
+                    result = FinishedNote(path: URL(fileURLWithPath: path),
                                         title: json["title"] as? String ?? "Meeting",
                                         warnings: json["warnings"] as? [String] ?? [])
                 }

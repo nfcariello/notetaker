@@ -1,0 +1,9 @@
+A|Samantha|Okay, let's get started. This is the weekly planning sync for the mobile launch. Priya, do you want to give the design update first?
+B|Daniel|Sure. The onboarding screens are finished, and we tested them with five users last week. Two people got stuck on the permissions screen, so we're simplifying that step.
+ME|Fred|That sounds good. Can we see the new permissions screen before Friday?
+B|Daniel|Yes, I'll share the mockups tomorrow morning.
+C|Karen|From the engineering side, the payment integration is about eighty percent done. The risk is the app store review, which could take a week.
+A|Samantha|Then let's move the launch to March tenth to be safe. Does anyone object?
+ME|Fred|No objection. I'll update the launch calendar and tell marketing today.
+C|Karen|Works for me. I'll submit the build for review by Monday.
+A|Samantha|Great. Last question, do we still need a press release, or is a blog post enough? Let's decide that next week.
