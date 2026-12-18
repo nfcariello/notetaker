@@ -149,10 +149,11 @@ Edits you make in another editor show up in the Library as you save them.
 
 ### Your notes stay plain files
 
-Organizing adds a properties block (YAML front matter) to the top of the note and
-fills in owners and due dates on action items when the meeting made them clear
-(`- [ ] Send the revised budget — You · due 2026-12-19`). Obsidian and most Markdown
-apps show the block as the note's properties:
+Organizing adds a properties block (YAML front matter) to the top of the note. A new
+note also gets owners and due dates added to its action items when the meeting made
+them clear (`- [ ] Send the revised budget — You · due 2026-12-19`); older notes
+organized later get the block only. Obsidian and most Markdown apps show the block as
+the note's properties:
 
 ```yaml
 ---
