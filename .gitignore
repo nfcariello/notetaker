@@ -10,9 +10,7 @@ settings.toml
 *.log
 *.wav
 
-# Python / macOS
-__pycache__/
-*.pyc
+# macOS
 .DS_Store
 
 # Prebuilt engines, fetched by scripts/fetch-vendor.sh

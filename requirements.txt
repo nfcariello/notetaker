@@ -1,7 +1,0 @@
-# Python packages for the transcription pipeline.
-# Also needed: ffmpeg (brew install ffmpeg) and Ollama (https://ollama.com).
-openai-whisper
-numpy
-
-# Optional: tells apart the different voices on the call ("Speaker 1", "Speaker 2"…).
-sherpa-onnx

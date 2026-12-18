@@ -1,20 +1,25 @@
 # NoteTaker settings
 #
 # The app reads ~/Library/Application Support/NoteTaker/settings.toml.
-# Its menu can change the Ollama server and the models for you (it edits that
-# file); anything left out uses the default shown here.
+# Its menu and Setup window change the Ollama server and the models for you
+# (they edit that file); anything left out uses the default shown here.
+# Check everything with:  /Applications/NoteTaker.app/Contents/MacOS/NoteTaker doctor
 
 # Summaries: any Ollama server, on this Mac or another one on your network.
 ollama_url = "http://localhost:11434"
-ollama_model = ""          # "" = the newest model on the server; or e.g. "llama3.2"
+ollama_model = ""          # "" = the newest model on the server; or e.g. "qwen3.5:9b"
 num_ctx = 32768            # context window for summaries
 
-# Transcription (local Whisper): tiny.en, base.en, small.en, medium.en, turbo, large-v3
-whisper_model = "medium.en"
-language = "en"            # "auto" detects the language (turbo / large-v3 only)
+# Transcription (whisper.cpp, built in). Models download once, from the Setup window:
+#   tiny.en (78 MB)  base.en (148 MB)  small.en-q5_1 (190 MB)  medium.en-q5_0 (539 MB)
+#   large-v3-turbo-q5_0 (574 MB)  large-v3-turbo (1.6 GB)  large-v3-q5_0 (1.1 GB)
+# ".en" models are English only; the large-v3 ones handle other languages.
+# Names from NoteTaker 0.3 (medium.en, turbo, large-v3…) still work.
+whisper_model = "medium.en-q5_0"
+language = "en"            # "auto" detects the language (large-v3 models only)
 
 # Speaker separation: label each voice on the call "Speaker 1", "Speaker 2"…
-# Needs: python3 -m pip install sherpa-onnx
+# Built in; two small voice models (33 MB) download on first use.
 separate_speakers = true
 speaker_threshold = 0.5    # lower finds more distinct voices; raise it if one person gets split in two
 
