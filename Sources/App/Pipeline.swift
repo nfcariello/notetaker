@@ -1,7 +1,10 @@
-// Pipeline.swift: runs the Python pipeline (Whisper + Ollama) as a child process.
+// Pipeline.swift: turns recordings into notes in a child process, and gathers
+// the settings and setup state the menu shows.
 //
-// `python3 -m notetaker process <folder>` reports progress as lines on stdout:
-// STATUS <text>, PROGRESS <0..1>, RESULT <json>, ERROR <text>.
+// Processing runs in a second copy of this executable (`NoteTaker process
+// <folder>`, see CLI.swift), so a crash in an engine can't take the menu bar app
+// down and model memory is freed when it exits. It reports progress as lines on
+// stdout: STATUS <text>, PROGRESS <0..1>, RESULT <json>, ERROR <text>.
 
 import Foundation
 
@@ -12,20 +15,48 @@ struct FinishedNote {
 }
 
 struct PipelineInfo {
-    var settingsFile: URL?
-    var notesDir: URL?
-    var recordingsDir: URL?
+    var settings: Settings?
+    var report: SetupReport?
     var ollamaURL = ""
     var ollamaModel = ""            // "" means automatic
     var ollamaModelEffective = ""
     var ollamaModels: [String]?   // nil when the server can't be reached
     var whisperModel = ""
-    var whisperModels: [String] = []
-    var whisperCached: [String] = []
+    var whisperInstalled: Set<String> = []
     var separateSpeakers = true
-    var speakerSeparation = ""     // off, not installed, downloads on first use, ready
     var envOverrides: [String] = []
     var problems: [String] = []
+
+    /// Settings, then the setup checks (which also list the Ollama models).
+    static func load(environment: [String: String] = ProcessInfo.processInfo.environment) async -> PipelineInfo {
+        var info = PipelineInfo()
+        let settings: Settings
+        do {
+            settings = try Settings.load(environment: environment)
+        } catch {
+            info.problems = ["Settings error: \(error.localizedDescription)"]
+            return info
+        }
+        let store = ModelStore(directory: settings.modelsDir)
+        let report = await Doctor.run(settings: settings, store: store,
+                                      client: OllamaClient(baseURL: settings.ollamaURL))
+        info.settings = settings
+        info.report = report
+        info.ollamaURL = settings.ollamaURL
+        info.ollamaModel = settings.ollamaModel
+        info.ollamaModelEffective = report.chatModel ?? ""
+        info.ollamaModels = report.ollamaModels
+        info.whisperModel = settings.whisperModel
+        info.whisperInstalled = Set(ModelCatalog.speechModels.filter { store.isInstalled($0.file) }.map(\.id))
+        info.separateSpeakers = settings.separateSpeakers
+        info.envOverrides = settings.envOverrides
+        info.problems = report.problems
+        return info
+    }
+
+    func check(_ id: String) -> SetupCheck? {
+        report?.checks.first { $0.id == id }
+    }
 }
 
 enum PipelineError: LocalizedError {
@@ -54,15 +85,14 @@ final class PipelineJob {
 
     func run(paths: AppPaths, onUpdate: @escaping () -> Void,
              completion: @escaping (Result<FinishedNote, PipelineError>) -> Void) {
-        guard let python = paths.python else {
-            completion(.failure(.failed("python3 wasn't found.")))
+        guard let executable = Bundle.main.executableURL else {
+            completion(.failure(.failed("NoteTaker couldn't find its own program file.")))
             return
         }
         let process = Process()
-        process.executableURL = python
-        process.arguments = ["-m", "notetaker", "process", session.path]
-        process.currentDirectoryURL = paths.supportDir
-        process.environment = paths.pythonEnvironment()
+        process.executableURL = executable
+        process.arguments = ["process", session.path]
+        process.environment = ProcessInfo.processInfo.environment  // NOTETAKER_* pass through
         let stdout = Pipe()
         process.standardOutput = stdout
         let logHandle = Log.appendingHandle(paths.logFile)
@@ -126,7 +156,7 @@ final class PipelineJob {
             } else if let errorMessage {
                 completion(.failure(.failed(errorMessage)))
             } else {
-                completion(.failure(.failed("The pipeline stopped unexpectedly (exit code \(exitCode)). "
+                completion(.failure(.failed("Processing stopped unexpectedly (exit code \(exitCode)). "
                     + "Details are in notetaker.log.")))
             }
         }
@@ -138,97 +168,13 @@ final class PipelineJob {
         } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
             try? logHandle?.close()
-            completion(.failure(.failed("Couldn't start python3: \(error.localizedDescription)")))
+            completion(.failure(.failed("Couldn't start processing: \(error.localizedDescription)")))
         }
     }
 
     func cancel() {
         cancelled = true
         if let process, process.isRunning { process.terminate() }
-    }
-
-    /// Asks the pipeline for its settings and any environment problems.
-    static func fetchInfo(paths: AppPaths, completion: @escaping (PipelineInfo) -> Void) {
-        guard let python = paths.python else {
-            completion(PipelineInfo(problems: [
-                "No Python 3 with Whisper was found. Install Python 3, then run: "
-                + "python3 -m pip install openai-whisper",
-            ]))
-            return
-        }
-        DispatchQueue.global(qos: .utility).async {
-            let process = Process()
-            process.executableURL = python
-            process.arguments = ["-m", "notetaker", "info"]
-            process.currentDirectoryURL = paths.supportDir
-            process.environment = paths.pythonEnvironment()
-            let stdout = Pipe()
-            process.standardOutput = stdout
-            let logHandle = Log.appendingHandle(paths.logFile)
-            defer { try? logHandle?.close() }
-            process.standardError = logHandle ?? FileHandle.nullDevice
-            var info = PipelineInfo()
-            do {
-                try process.run()
-                let data = stdout.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    info.notesDir = (json["notes_dir"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) }
-                    info.recordingsDir = (json["recordings_dir"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) }
-                    info.ollamaURL = json["ollama_url"] as? String ?? ""
-                    info.settingsFile = (json["settings_file"] as? String).map { URL(fileURLWithPath: $0) }
-                    info.ollamaModel = json["ollama_model"] as? String ?? ""
-                    info.ollamaModelEffective = json["ollama_model_effective"] as? String ?? ""
-                    info.ollamaModels = json["ollama_models"] as? [String]
-                    info.whisperModel = json["whisper_model"] as? String ?? ""
-                    info.whisperModels = json["whisper_models"] as? [String] ?? []
-                    info.whisperCached = json["whisper_cached"] as? [String] ?? []
-                    info.separateSpeakers = json["separate_speakers"] as? Bool ?? true
-                    info.speakerSeparation = json["speaker_separation"] as? String ?? ""
-                    info.envOverrides = json["env_overrides"] as? [String] ?? []
-                    info.problems = json["problems"] as? [String] ?? []
-                } else {
-                    info.problems = ["The Python pipeline couldn't start. Details are in notetaker.log."]
-                }
-            } catch {
-                info.problems = ["Couldn't run python3: \(error.localizedDescription)"]
-            }
-            DispatchQueue.main.async { completion(info) }
-        }
-    }
-
-    /// Changes one value in settings.toml. Completion gets an error message, or nil.
-    static func setSetting(_ key: String, _ value: String, paths: AppPaths,
-                           completion: @escaping (String?) -> Void) {
-        guard let python = paths.python else {
-            completion("python3 wasn't found.")
-            return
-        }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let process = Process()
-            process.executableURL = python
-            process.arguments = ["-m", "notetaker", "set", key, value]
-            process.currentDirectoryURL = paths.supportDir
-            process.environment = paths.pythonEnvironment()
-            let stdout = Pipe()
-            process.standardOutput = stdout
-            let logHandle = Log.appendingHandle(paths.logFile)
-            defer { try? logHandle?.close() }
-            process.standardError = logHandle ?? FileHandle.nullDevice
-            var failure: String?
-            do {
-                try process.run()
-                let output = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                process.waitUntilExit()
-                if process.terminationStatus != 0 {
-                    failure = output.hasPrefix("ERROR ") ? String(output.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
-                        : "Couldn't save the setting."
-                }
-            } catch {
-                failure = error.localizedDescription
-            }
-            DispatchQueue.main.async { completion(failure) }
-        }
     }
 }
 

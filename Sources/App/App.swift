@@ -16,12 +16,6 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         if CLI.handles(CommandLine.arguments) {
             exit(CLI.run(CommandLine.arguments))
         }
-        // Temporary (removed in Task 11): proves the bundled engines load.
-        if CommandLine.arguments.contains("--version-probe") {
-            print("whisper.cpp: \(EngineInfo.whisperSystemInfo())")
-            print("sherpa-onnx: \(EngineInfo.sherpaVersion)")
-            exit(0)
-        }
         let app = NSApplication.shared
         let delegate = NoteTakerApp()
         shared = delegate
@@ -56,8 +50,15 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private var info = PipelineInfo()
     private var problems: [String] { info.problems }
     private var lastInfoRefresh = Date.distantPast
-    private var pythonLocated = false
+    private var infoLoaded = false
     private var selfTestProcessPending = false
+    private var setupShownForRecording = false
+    private lazy var setupModel: SetupModel = {
+        let model = SetupModel()
+        model.onChange = { NoteTakerApp.shared?.refreshInfo(force: true) }
+        model.changeServer = { NoteTakerApp.shared?.changeOllamaServer() }
+        return model
+    }()
     private var phase: Phase = .idle
     private var queue: [URL] = []
     private var currentJob: PipelineJob?
@@ -102,17 +103,8 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
 
         try? FileManager.default.createDirectory(at: paths.notesDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: paths.recordingsDir, withIntermediateDirectories: true)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let python = PythonLocator.find()
-            onMain {
-                guard let app = NoteTakerApp.shared else { return }
-                app.paths.python = python
-                app.pythonLocated = true
-                app.startNextJob()
-                Log.write("Python pipeline: \(python?.path ?? "no python3 found") · code in \(app.paths.pipelineDir.path)")
-                app.refreshInfo(force: true)
-            }
-        }
+        Log.write("Engines: whisper.cpp \(EngineInfo.whisperBuild), sherpa-onnx \(EngineInfo.sherpaVersion) (bundled)")
+        refreshInfo(force: true)
 
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -157,6 +149,26 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         // Developer check: `--selftest-process` processes every unprocessed recording
         // once settings have loaded (see refreshInfo).
         selfTestProcessPending = CommandLine.arguments.contains("--selftest-process")
+        // Developer check: `--selftest-setup` renders the Setup window to a PNG next to the log.
+        if CommandLine.arguments.contains("--selftest-setup") {
+            Task { @MainActor in
+                let model = SetupModel()
+                await model.refresh()
+                let png = self.paths.logFile.deletingLastPathComponent().appendingPathComponent("selftest-setup.png")
+                for row in SetupWindowController.renderForSelfTest(model: model, to: png) {
+                    Log.write("selftest-setup: \(row)")
+                }
+                Log.write("selftest-setup: wrote \(png.lastPathComponent)")
+            }
+        }
+    }
+
+    private var isSelfTest: Bool {
+        CommandLine.arguments.contains { $0.hasPrefix("--selftest-") }
+    }
+
+    @objc private func showSetup() {
+        SetupWindowController.show(model: setupModel)
     }
 
     private func logMenuForSelfTest() {
@@ -194,23 +206,26 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     }
 
     private func refreshInfo(force: Bool = false) {
-        guard pythonLocated, force || Date().timeIntervalSince(lastInfoRefresh) > 60 else { return }
+        guard force || Date().timeIntervalSince(lastInfoRefresh) > 60 else { return }
         lastInfoRefresh = Date()
-        PipelineJob.fetchInfo(paths: paths) { info in
-            MainActor.assumeIsolated {
-                guard let app = NoteTakerApp.shared else { return }
-                if let notes = info.notesDir { app.paths.notesDir = notes }
-                if let recordings = info.recordingsDir { app.paths.recordingsDir = recordings }
-                if let settings = info.settingsFile { app.paths.settingsFile = settings }
-                try? FileManager.default.createDirectory(at: app.paths.notesDir, withIntermediateDirectories: true)
-                try? FileManager.default.createDirectory(at: app.paths.recordingsDir, withIntermediateDirectories: true)
-                app.info = info
-                if !info.problems.isEmpty { Log.write("Setup problems: \(info.problems.joined(separator: " | "))") }
-                app.rebuildMenuIfOpen()
-                if app.selfTestProcessPending {
-                    app.selfTestProcessPending = false
-                    app.processAllRecordings()
-                }
+        Task { @MainActor in
+            let info = await PipelineInfo.load()
+            guard let app = NoteTakerApp.shared else { return }
+            if let settings = info.settings { app.paths = AppPaths(settings: settings) }
+            try? FileManager.default.createDirectory(at: app.paths.notesDir, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: app.paths.recordingsDir, withIntermediateDirectories: true)
+            app.info = info
+            if !info.problems.isEmpty { Log.write("Setup problems: \(info.problems.joined(separator: " | "))") }
+            let firstLoad = !app.infoLoaded
+            app.infoLoaded = true
+            if firstLoad, info.report?.blocking ?? true, !app.isSelfTest {
+                app.showSetup()  // first launch, or something required went missing
+            }
+            app.rebuildMenuIfOpen()
+            app.updateStatusButton()
+            if app.selfTestProcessPending {
+                app.selfTestProcessPending = false
+                app.processAllRecordings()
             }
         }
     }
@@ -229,6 +244,12 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         clearCallOffer()
         if sound { NSSound(named: "Tink")?.play() }
         updateStatusButton()
+
+        // No speech model yet: record anyway, and show Setup (once) so it can download meanwhile.
+        if info.check("speech-model")?.state == .missing, !setupShownForRecording {
+            setupShownForRecording = true
+            showSetup()
+        }
 
         let folder = paths.recordingsDir.appendingPathComponent(Format.sessionFolder.string(from: Date()), isDirectory: true)
         CaptureSession.start(in: folder, microphone: microphoneToRecord()) { result in
@@ -512,7 +533,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     }
 
     private func startNextJob() {
-        guard pythonLocated, currentJob == nil, !queue.isEmpty else { return }
+        guard currentJob == nil, !queue.isEmpty else { return }
         let folder = queue.removeFirst()
         let job = PipelineJob(session: folder)
         currentJob = job
@@ -635,7 +656,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         NSApp.terminate(nil)
     }
 
-    // MARK: - Settings (saved to settings.toml by the pipeline)
+    // MARK: - Settings (saved to settings.toml)
 
     @objc private func chooseOllamaModel(_ sender: NSMenuItem) {
         guard let model = sender.representedObject as? String else { return }
@@ -645,6 +666,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     @objc private func chooseWhisperModel(_ sender: NSMenuItem) {
         guard let model = sender.representedObject as? String else { return }
         saveSetting("whisper_model", model)
+        if !info.whisperInstalled.contains(model) { showSetup() }  // offer the download right away
     }
 
     @objc private func changeOllamaServer() {
@@ -700,16 +722,12 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
                       "NOTETAKER_\(key.uppercased()) overrides settings.toml. Remove it to change this here.")
             return
         }
-        PipelineJob.setSetting(key, value, paths: paths) { error in
-            MainActor.assumeIsolated {
-                guard let app = NoteTakerApp.shared else { return }
-                if let error {
-                    app.showAlert("Couldn't save the setting", error)
-                } else {
-                    Log.write("Setting changed: \(key) = \(value)")
-                    app.refreshInfo(force: true)
-                }
-            }
+        do {
+            try Settings.write(key, value)
+            Log.write("Setting changed: \(key) = \(value)")
+            refreshInfo(force: true)
+        } catch {
+            showAlert("Couldn't save the setting", error.localizedDescription)
         }
     }
 
@@ -861,6 +879,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             for text in [lastFailure].compactMap({ $0 }) + problems {
                 menu.addItem(wrappedItem(text, symbol: "exclamationmark.triangle"))
             }
+            if !problems.isEmpty { menu.addItem(actionItem("Check Setup…", #selector(showSetup), indent: 1)) }
             menu.addItem(actionItem("Privacy & Security Settings…", #selector(openPrivacySettings), indent: 1))
             menu.addItem(actionItem("Show Log", #selector(openLog), indent: 1))
         }
@@ -916,6 +935,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         menu.addItem(summariesMenuItem())
         menu.addItem(transcriptionMenuItem())
         menu.addItem(shortcutMenuItem())
+        menu.addItem(actionItem("Check Setup…", #selector(showSetup), symbol: "checkmark.seal"))
         let offer = actionItem("Offer to Record Calls", #selector(toggleOfferToRecordCalls))
         offer.state = UserDefaults.standard.bool(forKey: Defaults.offerToRecordCalls) ? .on : .off
         offer.toolTip = "When Zoom, Teams, Meet, FaceTime and other call apps start using the microphone"
@@ -970,29 +990,30 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     }
 
     private func transcriptionMenuItem() -> NSMenuItem {
-        let current = info.whisperModel.isEmpty ? "…" : info.whisperModel
-        let parent = NSMenuItem(title: "Transcription: Whisper \(current)", action: nil, keyEquivalent: "")
+        let current = ModelCatalog.speechModel(id: info.whisperModel)
+        let currentName = current.map { $0.label.components(separatedBy: " (").first ?? $0.label }
+            ?? (info.whisperModel.isEmpty ? "…" : info.whisperModel)
+        let parent = NSMenuItem(title: "Transcription: Whisper \(currentName)", action: nil, keyEquivalent: "")
         parent.image = symbol("text.bubble")
         let submenu = NSMenu()
         submenu.autoenablesItems = false
-        let hints = ["tiny.en": "fastest", "base.en": "fast", "small.en": "balanced",
-                     "medium.en": "accurate", "turbo": "accurate, any language", "large-v3": "most accurate, slowest"]
-        var models = info.whisperModels
-        if !info.whisperModel.isEmpty, !models.contains(info.whisperModel) { models.append(info.whisperModel) }
-        for model in models {
-            var title = model
-            if let hint = hints[model] { title += " · \(hint)" }
-            if !info.whisperCached.contains(model) { title += " · downloads on first use" }
+        for model in ModelCatalog.speechModels {
+            var title = "\(model.label) · \(Doctor.size(model.file.bytes))"
+            if model.englishOnly { title += " · English" }
+            if infoLoaded, !info.whisperInstalled.contains(model.id) { title += " · not downloaded" }
             let item = actionItem(title, #selector(chooseWhisperModel(_:)))
-            item.representedObject = model
-            item.state = model == info.whisperModel ? .on : .off
+            item.representedObject = model.id
+            item.state = model.id == info.whisperModel ? .on : .off
             submenu.addItem(item)
         }
+        if current == nil, !info.whisperModel.isEmpty {
+            let unknown = disabledItem("\(info.whisperModel) (unknown model)")
+            unknown.state = .on
+            submenu.addItem(unknown)
+        }
         submenu.addItem(.separator())
-        var speakersTitle = "Separate Speakers on the Call"
-        if info.speakerSeparation == "not installed" { speakersTitle += " · needs sherpa-onnx" }
-        let speakers = actionItem(speakersTitle, #selector(toggleSeparateSpeakers))
-        speakers.state = info.separateSpeakers && info.speakerSeparation != "not installed" ? .on : .off
+        let speakers = actionItem("Separate Speakers on the Call", #selector(toggleSeparateSpeakers))
+        speakers.state = info.separateSpeakers ? .on : .off
         speakers.toolTip = "Labels each voice on the call as Speaker 1, Speaker 2… instead of \"Them\""
         submenu.addItem(speakers)
         submenu.addItem(.separator())
@@ -1029,21 +1050,6 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     }
 
     @objc private func toggleSeparateSpeakers() {
-        if info.speakerSeparation == "not installed" {
-            let command = "\(paths.python?.path ?? "python3") -m pip install sherpa-onnx"
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.messageText = "Speaker separation needs one more package"
-            alert.informativeText = "Run this in Terminal, then reopen the NoteTaker menu:\n\n\(command)\n\n"
-                + "It runs on this Mac. Two small voice models (about 33 MB) download the first time it's used."
-            alert.addButton(withTitle: "Copy Command")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() == .alertFirstButtonReturn {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
-            }
-            return
-        }
         saveSetting("separate_speakers", info.separateSpeakers ? "false" : "true")
     }
 

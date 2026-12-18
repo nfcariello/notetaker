@@ -66,13 +66,12 @@ fi
 
 echo "==> Assembling NoteTaker.app"
 rm -rf "$APP"
-mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Frameworks" "$CONTENTS/Resources/python/notetaker"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Frameworks" "$CONTENTS/Resources"
 cp "$BUILD/NoteTaker" "$CONTENTS/MacOS/NoteTaker"
 ditto "$WHISPER_DIR/whisper.framework" "$CONTENTS/Frameworks/whisper.framework"
 cp "$SHERPA_DIR/libsherpa-onnx-c-api.dylib" "$SHERPA_DIR/libonnxruntime.dylib" "$CONTENTS/Frameworks/"
 ditto ThirdParty/licenses "$CONTENTS/Resources/Licenses"
 cp "$BUILD/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
-cp notetaker/*.py "$CONTENTS/Resources/python/notetaker/"
 cp settings.example.toml "$CONTENTS/Resources/settings.example.toml"
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 
