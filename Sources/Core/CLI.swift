@@ -4,7 +4,7 @@ import Foundation
 /// `NoteTaker process <session>` as a child process for each recording and reads
 /// its STATUS / PROGRESS / RESULT / ERROR lines.
 enum CLI {
-    static let commands: Set<String> = ["process", "pending", "set"]
+    static let commands: Set<String> = ["process", "pending", "set", "doctor"]
 
     static func handles(_ args: [String]) -> Bool {
         args.count >= 2 && commands.contains(args[1])
@@ -41,8 +41,10 @@ enum CLI {
                 out("ERROR \(oneLine(error))")
                 return 1
             }
+        case "doctor" where rest.isEmpty || rest == ["--json"] || rest == ["--install"]:
+            return doctor(json: rest == ["--json"], install: rest == ["--install"], environment: environment, out: out)
         default:
-            out("usage: NoteTaker process <session-folder> | pending | set <key> <value>")
+            out("usage: NoteTaker process <session-folder> | pending | set <key> <value> | doctor [--json | --install]")
             return 64
         }
     }
@@ -75,6 +77,38 @@ enum CLI {
             return 0
         case .failure(let error):
             reporter.emit("ERROR \(oneLine(error))")
+            return 1
+        }
+    }
+
+    /// Setup checks: prints them (or JSON); exits 1 while a required piece is missing.
+    private static func doctor(json: Bool, install: Bool, environment: [String: String],
+                               out: @escaping (String) -> Void) -> Int32 {
+        let outcome: Result<SetupReport, Error> = waitFor {
+            let settings = try Settings.load(environment: environment)
+            let store = ModelStore(directory: settings.modelsDir)
+            let client = OllamaClient(baseURL: settings.ollamaURL)
+            var report = await Doctor.run(settings: settings, store: store, client: client)
+            if install {
+                try await Doctor.install(report, settings: settings, store: store, client: client) { out($0) }
+                let updated = try Settings.load(environment: environment)
+                report = await Doctor.run(settings: updated, store: store,
+                                          client: OllamaClient(baseURL: updated.ollamaURL))
+            }
+            return report
+        }
+        switch outcome {
+        case .success(let report):
+            if json {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                out((try? encoder.encode(report)).map { String(decoding: $0, as: UTF8.self) } ?? "{}")
+            } else {
+                out(Doctor.text(report))
+            }
+            return report.blocking ? 1 : 0
+        case .failure(let error):
+            out("ERROR \(oneLine(error))")
             return 1
         }
     }

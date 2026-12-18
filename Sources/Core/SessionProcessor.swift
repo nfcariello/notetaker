@@ -183,10 +183,3 @@ struct SessionProcessor {
         }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 }
-
-/// A lock-protected Int, for progress callbacks that arrive on other threads.
-private final class Counter {
-    private let lock = NSLock()
-    private var value = -1
-    func exchange(_ new: Int) -> Int { lock.lock(); defer { lock.unlock() }; let old = value; value = new; return old }
-}
