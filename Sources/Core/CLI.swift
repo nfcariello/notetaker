@@ -51,14 +51,17 @@ enum CLI {
 
     static func productionProcessor(_ settings: Settings) -> SessionProcessor {
         let store = ModelStore(directory: settings.modelsDir)
-        return SessionProcessor(
+        let client = OllamaClient(baseURL: settings.ollamaURL)
+        var processor = SessionProcessor(
             settings: settings, store: store,
             makeTranscriber: { try WhisperTranscriber(modelURL: $0) },
             makeDiarizer: {
                 SherpaDiarizer(segmentationModel: store.location(of: ModelCatalog.speakerSegmentation),
                                embeddingModel: store.location(of: ModelCatalog.speakerEmbedding))
             },
-            summarizer: Summarizer(client: OllamaClient(baseURL: settings.ollamaURL), settings: settings))
+            summarizer: Summarizer(client: client, settings: settings))
+        processor.organizer = Extractor(client: client, settings: settings)
+        return processor
     }
 
     private static func process(_ dir: URL, environment: [String: String], out: @escaping (String) -> Void,

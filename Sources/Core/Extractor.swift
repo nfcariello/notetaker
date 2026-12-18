@@ -255,3 +255,44 @@ struct Extractor: Organizing {
         return Extraction(type: type, people: people, projects: projects, tags: tags, summary: summary, actions: actions)
     }
 }
+
+/// Turning an extraction into a note's properties and annotated action items.
+enum Organize {
+    static func properties(_ extraction: Extraction, title: String, date: Date, durationMin: Int?) -> NoteProperties {
+        NoteProperties(title: title, date: NoteDocument.propertyDateFormatter.string(from: date), durationMin: durationMin,
+                       type: extraction.type, people: extraction.people, projects: extraction.projects,
+                       tags: extraction.tags, summary: extraction.summary, status: .review)
+    }
+
+    /// Appends " — <owner>" to an item without an owner and " · due <date>" to one without
+    /// a due date. The task text, and every other line, stays exactly as it was.
+    static func annotate(_ text: String, items: [ActionItem], details: [ActionDetail]) -> String {
+        var lines = text.components(separatedBy: "\n")
+        for detail in details where items.indices.contains(detail.index) {
+            let item = items[detail.index]
+            guard lines.indices.contains(item.line) else { continue }
+            if item.owner == nil, let owner = detail.owner, !owner.isEmpty { lines[item.line] += " — \(owner)" }
+            if item.due == nil, let due = detail.due, !due.isEmpty { lines[item.line] += " · due \(due)" }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// What the model reads: the note's sections from "## Summary" on, or the start of
+    /// the transcript when the note has no summary.
+    static func input(for doc: NoteDocument, known: KnownValues, vocabulary: Vocabulary, myName: String,
+                      model: String?, transcriptLimit: Int = 24_000) -> ExtractionInput {
+        let lines = doc.body.components(separatedBy: "\n")
+        let notes: String
+        if !doc.summary.isEmpty, let start = lines.firstIndex(where: { $0.hasPrefix("## ") }) {
+            notes = lines[start...].joined(separator: "\n")
+        } else {
+            notes = String(doc.transcript.prefix(transcriptLimit))
+        }
+        return ExtractionInput(notes: notes, actionLines: doc.actionItems.map(\.task), meetingDate: doc.date ?? Date(),
+                               myName: myName, known: known, vocabulary: vocabulary, model: model)
+    }
+
+    static func durationMinutes(_ seconds: Double) -> Int {
+        max(1, Int((seconds / 60).rounded()))
+    }
+}

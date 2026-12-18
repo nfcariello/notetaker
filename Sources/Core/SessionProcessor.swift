@@ -6,9 +6,27 @@ struct NoteResult: Codable, Equatable {
     var title: String
     var warnings: [String]
     var transcriptionSeconds: Double?
+    var organized: Bool
 
     enum CodingKeys: String, CodingKey {
-        case notePath = "note_path", title, warnings, transcriptionSeconds = "transcription_seconds"
+        case notePath = "note_path", title, warnings, transcriptionSeconds = "transcription_seconds", organized
+    }
+
+    init(notePath: String, title: String, warnings: [String], transcriptionSeconds: Double?, organized: Bool = false) {
+        self.notePath = notePath
+        self.title = title
+        self.warnings = warnings
+        self.transcriptionSeconds = transcriptionSeconds
+        self.organized = organized
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        notePath = try container.decode(String.self, forKey: .notePath)
+        title = try container.decode(String.self, forKey: .title)
+        warnings = try container.decode([String].self, forKey: .warnings)
+        transcriptionSeconds = try container.decodeIfPresent(Double.self, forKey: .transcriptionSeconds)
+        organized = try container.decodeIfPresent(Bool.self, forKey: .organized) ?? false
     }
 }
 
@@ -44,6 +62,10 @@ struct SessionProcessor {
     var makeDiarizer: () -> Diarizing?
     var summarizer: Summarizing
     var resolveSpeechModel: (String) -> SpeechModel? = ModelCatalog.speechModel(id:)
+    /// Adds properties to each new note; nil writes notes exactly as 0.4 did.
+    var organizer: Organizing? = nil
+    /// The child process's stderr goes to the app's log.
+    var log: (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
 
     func process(sessionDir: URL, reporter: ProgressReporting) async throws -> NoteResult {
         let startedAt = NoteWriter.sessionStart(sessionDir)
@@ -117,16 +139,53 @@ struct SessionProcessor {
             (title, body, summaryBy) = ("Meeting transcript", "", "none")
         }
 
+        var text = NoteWriter.noteText(
+            title: title, recorded: NoteWriter.recordedLine(startedAt),
+            duration: NoteWriter.formatDuration(duration), speechModel: speechModel.id, summaryBy: summaryBy,
+            warnings: warnings, body: body, transcript: transcript)
+        var organized = false
+        if let notes, !notes.markdown.isEmpty, let organizer {
+            reporter.status("Organizing…")
+            do {
+                text = try await organize(text, startedAt: startedAt, duration: duration, model: notes.model,
+                                          organizer: organizer)
+                organized = true
+            } catch {  // optional step: the note is complete without properties
+                log("Couldn't organize the note: \(error.localizedDescription)")
+            }
+        }
+
         reporter.status("Writing note…")
         let url = NoteWriter.uniqueURL(settings.notesDir.appendingPathComponent(
             NoteWriter.filename(startedAt: startedAt, title: title)))
-        try NoteWriter.write(NoteWriter.noteText(
-            title: title, recorded: NoteWriter.recordedLine(startedAt),
-            duration: NoteWriter.formatDuration(duration), speechModel: speechModel.id, summaryBy: summaryBy,
-            warnings: warnings, body: body, transcript: transcript), to: url)
+        try NoteWriter.write(text, to: url)
+        do {
+            try NoteIndex(url: settings.indexFile).index(fileAt: url)
+        } catch {
+            log("Couldn't add the note to the search index: \(error.localizedDescription)")
+        }
         try finish(sessionDir, note: url)
         return NoteResult(notePath: url.path, title: title, warnings: warnings,
-                          transcriptionSeconds: (result.seconds * 10).rounded() / 10)
+                          transcriptionSeconds: (result.seconds * 10).rounded() / 10, organized: organized)
+    }
+
+    /// The note with properties from the model and its action items annotated.
+    private func organize(_ text: String, startedAt: Date, duration: Double, model: String,
+                          organizer: Organizing) async throws -> String {
+        let index = try? NoteIndex(url: settings.indexFile)
+        _ = try? index?.sync(notesDir: settings.notesDir)
+        let known = (try? index?.known()).flatMap { $0 } ?? .none
+        let vocabulary = (try? Vocabulary.load(notesDir: settings.notesDir)) ?? .empty
+        let doc = NoteDocument(text: text, fileName: "note.md")
+        let extraction = try await organizer.extract(Organize.input(
+            for: doc, known: known, vocabulary: vocabulary, myName: settings.myName, model: model))
+        let annotated = Organize.annotate(text, items: doc.actionItems, details: extraction.actions)
+        let properties = Organize.properties(extraction, title: doc.title, date: startedAt,
+                                             durationMin: Organize.durationMinutes(duration))
+        guard let organized = NoteDocument(text: annotated, fileName: "note.md").withProperties(properties) else {
+            throw NoteEditError.invalidProperties("the new note")
+        }
+        return organized
     }
 
     /// The configured speech model, downloaded first if needed.

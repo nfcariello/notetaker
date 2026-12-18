@@ -34,6 +34,20 @@ final class FakeSummarizer: Summarizing {
     }
 }
 
+final class FakeOrganizer: Organizing, @unchecked Sendable {
+    var extraction = Extraction(type: "Team meeting", people: ["Alex Kim"], projects: [], tags: ["budget"],
+                                summary: "Agreed to trim.", actions: [])
+    var error: Error?
+    private let lock = NSLock()
+    private var _inputs: [ExtractionInput] = []
+    var inputs: [ExtractionInput] { lock.lock(); defer { lock.unlock() }; return _inputs }
+    func extract(_ input: ExtractionInput) async throws -> Extraction {
+        lock.lock(); _inputs.append(input); lock.unlock()
+        if let error { throw error }
+        return extraction
+    }
+}
+
 final class RecordingReporter: ProgressReporting {
     private let lock = NSLock()
     private var _statuses: [String] = []
@@ -86,23 +100,34 @@ struct ProcessorFixture {
         try handle.close()
     }
 
-    func processor(resolve: ((String) -> SpeechModel?)? = nil) -> SessionProcessor {
-        let transcriber = self.transcriber, diarizer = self.diarizer
+    let logged = LogLines()
+
+    func processor(resolve: ((String) -> SpeechModel?)? = nil, organizer: Organizing? = nil) -> SessionProcessor {
+        let transcriber = self.transcriber, diarizer = self.diarizer, logged = self.logged
         var processor = SessionProcessor(settings: settings, store: store,
                                          makeTranscriber: { _ in transcriber },
                                          makeDiarizer: { diarizer },
                                          summarizer: summarizer)
         if let resolve { processor.resolveSpeechModel = resolve }
+        processor.organizer = organizer
+        processor.log = { logged.append($0) }
         return processor
     }
 
-    func run(_ reporter: RecordingReporter = RecordingReporter()) async throws -> NoteResult {
-        try await processor().process(sessionDir: session, reporter: reporter)
+    func run(_ reporter: RecordingReporter = RecordingReporter(), organizer: Organizing? = nil) async throws -> NoteResult {
+        try await processor(organizer: organizer).process(sessionDir: session, reporter: reporter)
     }
 
     func note(_ result: NoteResult) throws -> String {
         try String(contentsOf: URL(fileURLWithPath: result.notePath), encoding: .utf8)
     }
+}
+
+final class LogLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _lines: [String] = []
+    func append(_ line: String) { lock.lock(); _lines.append(line); lock.unlock() }
+    var lines: [String] { lock.lock(); defer { lock.unlock() }; return _lines }
 }
 
 func sine(_ seconds: Double, amplitude: Float = 0.3) -> [Float] {
@@ -277,6 +302,108 @@ func sine(_ seconds: Double, amplitude: Float = 0.3) -> [Float] {
             #expect(error.localizedDescription.contains("nope"))
         }
         #expect(FileManager.default.fileExists(atPath: f.session.path))
+    }
+
+    // MARK: Organizing (0.5)
+
+    static let summaryWithActions = "TITLE: Weekly sync\n## Summary\nWe agreed.\n\n## Action Items\n- [ ] Send the budget — You\n- [ ] Draft the req"
+
+    @Test func newNoteGetsPropertiesAndAnnotatedActions() async throws {
+        let f = try ProcessorFixture()
+        f.summarizer.markdown = Self.summaryWithActions
+        let organizer = FakeOrganizer()
+        organizer.extraction.actions = [ActionDetail(index: 1, owner: "Sam Ortiz", due: "2026-12-19")]
+        let reporter = RecordingReporter()
+        let result = try await f.run(reporter, organizer: organizer)
+        let note = try f.note(result)
+        #expect(note.hasPrefix("---\ntitle: Weekly sync\ndate: 2026-12-17T14:00\nduration_min: 1\ntype: Team meeting\n"))
+        #expect(note.contains("people:\n  - Alex Kim\n"))
+        #expect(note.contains("tags:\n  - budget\n"))
+        #expect(note.contains("summary: Agreed to trim.\n"))
+        #expect(note.contains("status: review\nnotetaker: 1\n---\n# Weekly sync\n"))
+        #expect(note.contains("- [ ] Send the budget — You\n"))
+        #expect(note.contains("- [ ] Draft the req — Sam Ortiz · due 2026-12-19"))
+        #expect(result.organized)
+        #expect(reporter.statuses.suffix(3) == ["Summarizing…", "Organizing…", "Writing note…"])
+        let input = try #require(organizer.inputs.first)
+        #expect(input.actionLines == ["Send the budget", "Draft the req"])
+        #expect(input.model == "m:1b")
+        #expect(input.notes.hasPrefix("## Summary\nWe agreed."))
+        #expect(!input.notes.contains("Hello everyone."))
+    }
+
+    @Test func bodyMatchesVersion04ApartFromProperties() async throws {
+        let plain = try ProcessorFixture()
+        plain.summarizer.markdown = Self.summaryWithActions
+        let version04 = try plain.note(try await plain.run())
+        let f = try ProcessorFixture()
+        f.summarizer.markdown = Self.summaryWithActions
+        let organized = try f.note(try await f.run(organizer: FakeOrganizer()))
+        #expect(organized.hasPrefix("---\n"))
+        #expect(Frontmatter.parse(organized).body == version04)
+    }
+
+    @Test func organizerFailureWritesPlainNote() async throws {
+        let plain = try ProcessorFixture()
+        let version04 = try plain.note(try await plain.run())
+        let f = try ProcessorFixture()
+        let organizer = FakeOrganizer()
+        organizer.error = Boom()
+        let reporter = RecordingReporter()
+        let result = try await f.run(reporter, organizer: organizer)
+        #expect(try f.note(result) == version04)
+        #expect(!result.organized)
+        #expect(reporter.statuses.contains("Organizing…"))
+        #expect(f.logged.lines.contains("Couldn't organize the note: boom"))
+    }
+
+    @Test func noOrganizerLeavesNoteUnchanged() async throws {
+        let f = try ProcessorFixture()
+        let result = try await f.run()
+        let note = try f.note(result)
+        #expect(note.hasPrefix("# Weekly Sync\n"))
+        #expect(NoteDocument(text: note, fileName: "n.md").block == .absent)
+        #expect(!result.organized)
+    }
+
+    @Test func summaryFailureSkipsOrganizer() async throws {
+        let f = try ProcessorFixture()
+        f.summarizer.error = Boom()
+        let organizer = FakeOrganizer()
+        let result = try await f.run(organizer: organizer)
+        #expect(organizer.inputs.isEmpty)
+        #expect(!result.organized)
+    }
+
+    @Test func noAudioNoteIsNotOrganized() async throws {
+        let silent = [Float](repeating: 0, count: 16_000)
+        let f = try ProcessorFixture(mic: silent, system: silent)
+        let organizer = FakeOrganizer()
+        _ = try await f.run(organizer: organizer)
+        #expect(organizer.inputs.isEmpty)
+    }
+
+    @Test func newNoteIsIndexed() async throws {
+        let f = try ProcessorFixture()
+        let result = try await f.run(organizer: FakeOrganizer())
+        let notes = try NoteIndex(url: f.settings.indexFile).notes(.all)
+        #expect(notes.map(\.path) == [result.notePath])
+        #expect(notes.first?.type == "Team meeting")
+    }
+
+    @Test func organizerSeesKnownValues() async throws {
+        let f = try ProcessorFixture()
+        try FileManager.default.createDirectory(at: f.settings.notesDir, withIntermediateDirectories: true)
+        try writeNote(organizedNote(title: "Earlier", date: daysBefore(7), tags: ["budget"]), "earlier.md", in: f.settings.notesDir)
+        let organizer = FakeOrganizer()
+        _ = try await f.run(organizer: organizer)
+        #expect(organizer.inputs.first?.known.tags == [ValueCount("budget", 1)])
+    }
+
+    @Test func resultDecodesWithoutOrganized() throws {
+        let result = try JSONDecoder().decode(NoteResult.self, from: Data(#"{"note_path":"/a","title":"t","warnings":[]}"#.utf8))
+        #expect(!result.organized)
+        #expect(result.notePath == "/a")
     }
 
     @Test func cliEmitsProtocol() throws {
