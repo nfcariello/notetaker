@@ -172,6 +172,7 @@ struct Settings {
     var speakerThreshold: Double
     var notesDir: URL
     var recordingsDir: URL
+    var myName: String        // "" = not set; this name is "You" in notes
 
     /// Settings currently forced by NOTETAKER_* environment variables.
     var envOverrides: [String]
@@ -189,6 +190,7 @@ struct Settings {
             "speaker_threshold": .double(0.5),
             "notes_dir": .string("~/Documents/NoteTaker"),
             "recordings_dir": .string(homeDir.appendingPathComponent("recordings").path),
+            "my_name": .string(""),
         ]
     }
 
@@ -248,6 +250,7 @@ struct Settings {
             speakerThreshold: double("speaker_threshold"),
             notesDir: directory("notes_dir"),
             recordingsDir: directory("recordings_dir"),
+            myName: string("my_name").trimmingCharacters(in: .whitespaces),
             envOverrides: overridden)
     }
 

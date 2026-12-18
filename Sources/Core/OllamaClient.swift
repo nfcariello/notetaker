@@ -86,7 +86,9 @@ final class OllamaClient {
         }
     }
 
-    func chat(model: String, messages: [ChatMessage], numCtx: Int, temperature: Double = 0.2) async throws -> String {
+    /// One reply. `format` is Ollama's structured-output option: a JSON schema or "json".
+    func chat(model: String, messages: [ChatMessage], numCtx: Int, temperature: Double = 0.2,
+              format: Any? = nil) async throws -> String {
         var payload: [String: Any] = [
             "model": model,
             "messages": messages.map { ["role": $0.role, "content": $0.content] },
@@ -94,6 +96,7 @@ final class OllamaClient {
             "think": false,
             "options": ["num_ctx": numCtx, "temperature": temperature],
         ]
+        if let format { payload["format"] = format }
         let data: Data
         do {
             data = try await send(try request("/api/chat", timeout: 1800, body: payload))

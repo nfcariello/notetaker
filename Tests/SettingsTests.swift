@@ -86,6 +86,15 @@ struct TempHome {
         }
     }
 
+    @Test func myNameDefaultsEmpty() throws {
+        let home = try TempHome()
+        #expect(try Settings.load(environment: home.environment).myName == "")
+        try "my_name = \"Jordan Lee\"\n".write(to: home.settingsFile, atomically: true, encoding: .utf8)
+        #expect(try Settings.load(environment: home.environment).myName == "Jordan Lee")
+        try Settings.write("my_name", "Sam Ortiz", environment: home.environment)
+        #expect(try Settings.load(environment: home.environment).myName == "Sam Ortiz")
+    }
+
     @Test func mapsLegacyWhisperNames() throws {
         let home = try TempHome()
         try home.writeSettings("whisper_model = \"medium.en\"\n")
