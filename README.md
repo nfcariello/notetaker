@@ -19,6 +19,10 @@ One app, nothing else to install except Ollama.</p>
   needs, and helps you get Ollama running.
 - **Notes you can act on:** summary, key points, decisions, action items with owners,
   open questions, and the full timestamped transcript.
+- **Organized as they're written.** Each note gets a type, the people and projects it
+  involves, tags and a one-line summary, picked from names you already use. A Library
+  window lets you review them, browse by person, project, type or tag, search
+  everything, and tick off action items across all your meetings.
 - **Knows who said what.** Your mic and the call are recorded separately, so your lines
   are always labeled **You**. Voices on the call are told apart as **Speaker 1**,
   **Speaker 2**…, and the summary uses people's names when the conversation reveals them.
@@ -59,6 +63,14 @@ built into the app; there's no Python, ffmpeg or anything else to install.
 A waveform icon lives in the menu bar. If something goes missing later (Ollama
 stopped, a model deleted), the menu shows a warning and **Check Setup…** fixes it.
 
+### Upgrading from 0.4
+
+Quit NoteTaker, replace the app, and open it. Your settings, notes, recordings and
+models carry over; allow the microphone and system audio again on the first recording.
+New notes are organized as they're written. Your existing notes stay exactly as they
+are until you choose **Organize Older Notes…** in the Library (see
+[The Library](#the-library)), which saves a copy of each one first.
+
 ### Upgrading from 0.3
 
 NoteTaker 0.4 replaces the Python pipeline with engines built into the app. Your
@@ -82,7 +94,9 @@ again on the first recording.
    check that both come through.
 3. **Stop & Summarize** when the meeting ends (or press the shortcut again, or click
    **Stop & Summarize** in the "call ended" pop-up). When the note is ready, a
-   notification appears; click it to open the note.
+   notification appears; click it to see the note in the Library.
+4. **Review it** in the Library: check the suggested type, people, projects and tags,
+   then click **Looks Good** (⌘↩).
 
 The call pop-ups are drawn by NoteTaker itself, so they show up whatever your
 notification settings are, including over a full-screen call. They never take keyboard
@@ -95,6 +109,79 @@ or **Open Notes Folder**.
 
 You can also start and stop recording from Shortcuts, Raycast or any hotkey tool:
 `open notetaker://start`, `open notetaker://stop`, `open notetaker://toggle`.
+
+## The Library
+
+**Open Library** (⌘L in the menu) shows every note in your notes folder.
+
+- **To Review:** new notes wait here until you click **Looks Good**.
+- **All Notes**, newest first.
+- **Action Items:** the open items from every note, grouped Overdue, This Week, Later
+  and No Date. **Mine** shows the ones assigned to You. Ticking one writes the
+  checkbox into the note file.
+- **People, Projects, Types, Tags,** each with how many notes use it. A person's page
+  also lists the open items they owe and the ones you owe from meetings with them.
+- **Search** looks through titles, summaries, the notes and their transcripts.
+
+When you select a note, its properties appear above it:
+
+- **Type** is a menu.
+- **People, Projects and Tags:** × removes a value and **+ Add** adds one.
+- **New values:** one the model suggests for the first time is marked **new**.
+  - ✓ keeps it.
+  - ✗ removes it, and the model won't suggest it again.
+  - **Same as …?** merges it into a similar name you already use.
+- **Renaming:** right-click a person, project or tag in the sidebar to rename it in
+  every note. Renaming to a name that already exists merges the two. For people and
+  projects, NoteTaker remembers the old name as another name for the new one, so the
+  model uses the new name from then on. Names written inside the notes' text stay as
+  they are.
+- **Types:** right-click a type and choose **Edit Types…** to change the list the model
+  picks from. A type that isn't on the list becomes Other.
+
+**Organize Older Notes…** (in the app menu while the Library is open) adds properties
+to every note that doesn't have them yet, such as notes from 0.4. It first copies those
+notes to `~/Library/Application Support/NoteTaker/backups/<date and time>/`, then asks
+your summary model about each one. Notes it couldn't organize are listed at the end;
+nothing in them changed. A single note can be organized with its **Organize** button.
+
+Edits you make in another editor show up in the Library as you save them.
+
+### Your notes stay plain files
+
+Organizing adds a properties block (YAML front matter) to the top of the note and
+fills in owners and due dates on action items when the meeting made them clear
+(`- [ ] Send the revised budget — You · due 2026-12-19`). Obsidian and most Markdown
+apps show the block as the note's properties:
+
+```yaml
+---
+title: Launch budget review
+date: 2026-12-17T14:00
+duration_min: 32
+type: Team meeting
+people:
+  - Alex Kim
+  - Priya Nair
+projects:
+  - Launch
+tags:
+  - budget
+  - hiring
+summary: Agreed the launch budget; Alex books the venue.
+status: review
+notetaker: 1
+---
+```
+
+After a note is written, NoteTaker only ever changes this block and the checkboxes you
+tick. It never rewrites the rest, so your own edits are safe. Before each change it
+re-reads the file and writes it in one step. If the block is edited into something it
+can't read, the Library says so and leaves the note alone. Other keys you add to the
+block are kept.
+
+Renames, merges, rejected suggestions and your list of types are saved in
+`.notetaker/vocabulary.json` inside the notes folder, so they travel with your notes.
 
 ## Settings
 
@@ -129,6 +216,7 @@ Everything is saved to `~/Library/Application Support/NoteTaker/settings.toml`.
 | `separate_speakers` | `true` | tell voices on the call apart |
 | `speaker_threshold` | `0.5` | lower finds more voices; raise it if one person is split in two |
 | `chunk_threshold` | `90000` | longer transcripts are summarized in parts |
+| `my_name` | `""` | your name as people say it in meetings, so organizing never lists you among the people (you're always You) |
 
 Any setting can also come from an environment variable, `NOTETAKER_<SETTING>`
 (e.g. `NOTETAKER_OLLAMA_URL`), which wins over the file; `NOTETAKER_HOME` moves the
@@ -163,6 +251,10 @@ $N doctor --json               # the same report, as JSON
 $N pending                     # recordings that haven't become notes
 $N process <recording folder>  # turn a recording into a note
 $N set whisper_model small.en-q5_1   # change a setting
+$N reindex                     # bring the search index up to date with the notes folder
+$N search launch budget        # keyword search: prints each matching note's title and path
+$N organize <note.md>          # add properties to one note
+$N organize --all              # back up, then organize every note that has no properties
 ```
 
 ## Moving to another Mac
@@ -172,6 +264,8 @@ $N set whisper_model small.en-q5_1   # change a setting
    settings. If `ollama_url` points at `localhost`, the new Mac needs Ollama too; or
    point it at a Mac that already runs Ollama (**Summaries ▸ Change Server…**).
 3. Copy your notes folder (`~/Documents/NoteTaker` by default) if you want them there.
+   Its hidden `.notetaker` folder holds your renames and types; the search index is
+   rebuilt from the notes on its own.
 4. Let the Setup window download the models (or copy the `models/` folder across),
    then run `NoteTaker doctor`: every required line should show ✓.
 5. Allow **Microphone** and **Screen & System Audio Recording** on the first recording.
@@ -183,8 +277,11 @@ $N set whisper_model small.en-q5_1   # change a setting
 | Audio | `~/Library/Application Support/NoteTaker/recordings/`, deleted once the note exists | Never |
 | Transcription | whisper.cpp, built into the app, running on your Mac | Never |
 | Speaker separation | sherpa-onnx, built into the app, running on your Mac | Never |
-| Transcript text | sent to the Ollama server in your settings | Only if you point it at another machine |
+| Transcript text, and the note's text when organizing it | sent to the Ollama server in your settings | Only if you point it at another machine |
 | Notes | `~/Documents/NoteTaker` (configurable) | Never |
+| Search index | `~/Library/Application Support/NoteTaker/index.sqlite`, rebuilt from the notes | Never |
+| Backups from Organize Older Notes | `~/Library/Application Support/NoteTaker/backups/` | Never |
+| Renames, merges and types | `.notetaker/vocabulary.json` in the notes folder | Never |
 | Log | `~/Library/Logs/NoteTaker/notetaker.log` | Never |
 
 NoteTaker has no analytics, telemetry, or update checks. The only network traffic is
@@ -234,6 +331,7 @@ Sources/App/            the menu bar app (Swift, AppKit + SwiftUI)
   HotKey.swift          the global keyboard shortcut
   Pipeline.swift        runs processing in a child process and reads its progress
   SetupWindow.swift     the Setup window
+  LibraryWindow.swift   the Library window (FolderWatcher.swift reloads it on outside edits)
 Sources/Core/           the pipeline (Swift), also the command line
   SessionProcessor.swift  mix tracks → transcribe → label speakers → summarize → write note
   WhisperTranscriber.swift  whisper.cpp, with progress and word timestamps
@@ -243,6 +341,11 @@ Sources/Core/           the pipeline (Swift), also the command line
   Doctor.swift, ModelStore.swift, ModelCatalog.swift  setup checks and verified model downloads
   Settings.swift        settings.toml + NOTETAKER_* environment variables
   MenuBarPlacement.swift  notices when macOS hides the menu bar icon
+  Extractor.swift       asks Ollama for a note's type, people, projects, tags and owners
+  Frontmatter.swift, NoteDocument.swift  reads notes; edits only the properties and checkboxes
+  Vocabulary.swift      your renames, merges, rejected suggestions and types
+  NoteIndex.swift       the search index (SQLite full-text search, built into macOS)
+  LibraryStore.swift    every change the Library makes to notes
 Tests/                  unit tests; scripts/e2e.sh runs the whole app
 ThirdParty/licenses/    licenses of the bundled engines (also inside the app)
 ```
@@ -269,6 +372,15 @@ ThirdParty/licenses/    licenses of the bundled engines (also inside the app)
   them with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (Metal on Apple
   silicon), works out who said what, then asks Ollama for the notes. Progress comes
   back to the menu line by line.
+- **Organizing:** the summary model reads the new note (its summary sections and
+  action items, or the start of the transcript if there's no summary), along with the people, projects and tags you already use, and answers in a fixed JSON
+  shape. Names are matched to your existing ones (renames and merges included), and
+  speaker labels and your own name are dropped from People. If Ollama can't be reached
+  or the answer can't be used, the note is written exactly as 0.4 would write it, and
+  you can organize it later.
+- **The index** is a SQLite database next to the settings. It's a cache of the notes
+  folder: NoteTaker brings it up to date whenever the Library opens or a file changes,
+  and **Rebuild Index** recreates it from the notes.
 
 ## Troubleshooting
 
@@ -287,6 +399,14 @@ ThirdParty/licenses/    licenses of the bundled engines (also inside the app)
   different voices; quick back-and-forth and people talking over each other cause
   most mistakes. If one person keeps showing up as two speakers, raise
   `speaker_threshold` (e.g. to `0.6`); if two people are merged, lower it.
+- **The Library looks out of date, or the Setup window says the search index can't be
+  opened.** Click **Rebuild Index** on the Notes folder row in **Check Setup…** (or run
+  `NoteTaker doctor --install`). It rebuilds the index from your notes; the notes
+  themselves aren't touched.
+- **A note couldn't be organized.** Usually Ollama wasn't running or the model's answer
+  couldn't be used. The note is complete without properties; select it in the Library
+  and click **Organize** to try again. If the Library says it can't read a note's
+  properties, fix or delete the block at the top of the note in any editor.
 - **The shortcut does nothing.** If the menu shows it as *unavailable*, another app
   already uses it. Pick another under **Recording Shortcut ▸**.
 - **The icon disappears, especially when a recording starts.** On a Mac with a notch,

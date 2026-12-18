@@ -30,3 +30,7 @@ keep_recordings = false    # true keeps the audio after the note is made
 
 # Transcripts longer than this many characters are summarized in parts, then merged.
 chunk_threshold = 90000
+
+# Your name as people say it in meetings. Organizing never lists you among a note's
+# people: you're always "You".
+my_name = ""
