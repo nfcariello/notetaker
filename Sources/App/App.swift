@@ -168,6 +168,15 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         // Developer check: `--selftest-process` processes every unprocessed recording
         // once settings have loaded (see refreshInfo).
         selfTestProcessPending = CommandLine.arguments.contains("--selftest-process")
+        // Developer check: `--selftest-library` drives the Library on invented notes in a
+        // temporary folder, renders it to PNGs next to the log, then quits.
+        if CommandLine.arguments.contains("--selftest-library") {
+            Task { @MainActor in
+                let result = await LibraryWindowController.runSelfTest(logDir: self.paths.logFile.deletingLastPathComponent())
+                Log.write("selftest-library: done \(result.passed)/\(result.total)")
+                NSApp.terminate(nil)
+            }
+        }
         // Developer check: `--selftest-setup` renders the Setup window to a PNG next to the log.
         if CommandLine.arguments.contains("--selftest-setup") {
             Task { @MainActor in

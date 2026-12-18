@@ -70,9 +70,9 @@ struct NoteDocument {
     let transcript: String
     let actionItems: [ActionItem]
 
-    /// Lines [bodyStart, transcriptStart) hold the body; the rest is the block or transcript.
-    private let bodyStart: Int
-    private let transcriptStart: Int
+    /// Lines [bodyStart, transcriptStart) of `text` hold the body; the rest is the block or transcript.
+    let bodyStart: Int
+    let transcriptStart: Int
 
     static let propertyDateFormatter = posix("yyyy-MM-dd'T'HH:mm")
     static let dayFormatter = posix("yyyy-MM-dd")
