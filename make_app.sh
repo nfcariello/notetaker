@@ -22,11 +22,14 @@ for arg in "$@"; do
 done
 
 BUNDLE_ID="${NOTETAKER_BUNDLE_ID:-io.github.nfcariello.notetaker}"
-VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' notetaker/__init__.py)"
+VERSION="$(tr -d '[:space:]' < VERSION)"
 BUILD="$ROOT/build"
 APP="$BUILD/NoteTaker.app"
 CONTENTS="$APP/Contents"
 if [ "$RELEASE" = 1 ]; then ARCHS="arm64 x86_64"; else ARCHS="$(uname -m)"; fi
+
+scripts/fetch-vendor.sh
+source scripts/engine-flags.sh
 
 echo "==> Compiling NoteTaker $VERSION ($ARCHS)"
 mkdir -p "$BUILD"
@@ -37,7 +40,8 @@ for arch in $ARCHS; do
   # -file-prefix-map keeps this machine's paths out of the binary.
   if ! swiftc -O -swift-version 5 -parse-as-library \
        -target "$arch-apple-macos14.2" -file-prefix-map "$ROOT=." \
-       macos/*.swift -o "$out" > "$BUILD/compile-$arch.log" 2>&1; then
+       "${ENGINE_FLAGS[@]}" -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
+       Sources/Core/*.swift Sources/App/*.swift -o "$out" > "$BUILD/compile-$arch.log" 2>&1; then
     cat "$BUILD/compile-$arch.log"
     echo "error: compile failed ($arch)" >&2
     exit 1
@@ -47,8 +51,8 @@ done
 lipo -create "${SLICES[@]}" -output "$BUILD/NoteTaker"
 
 echo "==> Generating the app icon"
-if [ ! -f "$BUILD/AppIcon.icns" ] || [ macos/icon/make_icon.swift -nt "$BUILD/AppIcon.icns" ]; then
-  swift macos/icon/make_icon.swift "$BUILD/icon-1024.png" >/dev/null
+if [ ! -f "$BUILD/AppIcon.icns" ] || [ Sources/App/icon/make_icon.swift -nt "$BUILD/AppIcon.icns" ]; then
+  swift Sources/App/icon/make_icon.swift "$BUILD/icon-1024.png" >/dev/null
   ICONSET="$BUILD/AppIcon.iconset"
   rm -rf "$ICONSET"
   mkdir -p "$ICONSET"
@@ -62,8 +66,11 @@ fi
 
 echo "==> Assembling NoteTaker.app"
 rm -rf "$APP"
-mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources/python/notetaker"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Frameworks" "$CONTENTS/Resources/python/notetaker"
 cp "$BUILD/NoteTaker" "$CONTENTS/MacOS/NoteTaker"
+ditto "$WHISPER_DIR/whisper.framework" "$CONTENTS/Frameworks/whisper.framework"
+cp "$SHERPA_DIR/libsherpa-onnx-c-api.dylib" "$SHERPA_DIR/libonnxruntime.dylib" "$CONTENTS/Frameworks/"
+ditto ThirdParty/licenses "$CONTENTS/Resources/Licenses"
 cp "$BUILD/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 cp notetaker/*.py "$CONTENTS/Resources/python/notetaker/"
 cp settings.example.toml "$CONTENTS/Resources/settings.example.toml"
@@ -105,8 +112,12 @@ PLIST
 plutil -lint -s "$CONTENTS/Info.plist"
 
 echo "==> Signing (ad hoc)"
+# Nested code first, then the app (codesign --deep is deprecated for signing).
+codesign --force --sign - "$CONTENTS/Frameworks/libonnxruntime.dylib"
+codesign --force --sign - "$CONTENTS/Frameworks/libsherpa-onnx-c-api.dylib"
+codesign --force --sign - "$CONTENTS/Frameworks/whisper.framework"
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
-codesign --verify --strict "$APP"
+codesign --verify --strict --deep "$APP"
 echo "Built $APP"
 
 if [ "$INSTALL" = 1 ]; then

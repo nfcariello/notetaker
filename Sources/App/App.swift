@@ -12,6 +12,12 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private static var terminationSignal: DispatchSourceSignal?
 
     static func main() {
+        // Temporary (removed in Task 11): proves the bundled engines load.
+        if CommandLine.arguments.contains("--version-probe") {
+            print("whisper.cpp: \(EngineInfo.whisperSystemInfo())")
+            print("sherpa-onnx: \(EngineInfo.sherpaVersion)")
+            exit(0)
+        }
         let app = NSApplication.shared
         let delegate = NoteTakerApp()
         shared = delegate
