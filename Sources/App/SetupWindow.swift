@@ -268,7 +268,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         let controller = SetupWindowController(window: window)
         window.delegate = controller
         current = controller
-        installMainMenu()
+        AppMainMenu.install()
         NSApp.setActivationPolicy(.regular)  // a Dock icon while the window is open
         controller.showWindow(nil)
         window.center()
@@ -288,22 +288,8 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
         Self.current = nil
-    }
-
-    /// ⌘W and ⌘Q while the app has a Dock icon.
-    private static func installMainMenu() {
-        guard NSApp.mainMenu == nil else { return }
-        let main = NSMenu()
-        let appItem = NSMenuItem()
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit NoteTaker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appItem.submenu = appMenu
-        main.addItem(appItem)
-        NSApp.mainMenu = main
+        AppMainMenu.windowClosed()  // back to the menu bar only, unless the Library is open
     }
 
     /// Developer check: renders the window off-screen to a PNG and returns each row's state.

@@ -172,7 +172,10 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         // temporary folder, renders it to PNGs next to the log, then quits.
         if CommandLine.arguments.contains("--selftest-library") {
             Task { @MainActor in
-                let result = await LibraryWindowController.runSelfTest(logDir: self.paths.logFile.deletingLastPathComponent())
+                var result = await LibraryWindowController.runSelfTest(logDir: self.paths.logFile.deletingLastPathComponent())
+                let wiring = await self.runLibraryWiringSelfTest()
+                result.passed += wiring.passed
+                result.total += wiring.total
                 Log.write("selftest-library: done \(result.passed)/\(result.total)")
                 NSApp.terminate(nil)
             }
@@ -396,6 +399,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             try? FileManager.default.createDirectory(at: app.paths.notesDir, withIntermediateDirectories: true)
             try? FileManager.default.createDirectory(at: app.paths.recordingsDir, withIntermediateDirectories: true)
             app.info = info
+            LibraryWindowController.current?.model.organizerReady = app.organizerReady
             if !info.problems.isEmpty { Log.write("Setup problems: \(info.problems.joined(separator: " | "))") }
             let firstLoad = !app.infoLoaded
             app.infoLoaded = true
@@ -728,7 +732,8 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
                 case .success(let note):
                     Log.write("Note written: \(note.path.lastPathComponent)")
                     let body = note.warnings.isEmpty ? note.title : "\(note.title) (has warnings; see the note)"
-                    app.notify("Notes ready", body, open: note.path)
+                    app.notify("Notes ready", body, open: note.path, inLibrary: true)
+                    if let library = LibraryWindowController.current { Task { await library.model.reload() } }
                 case .failure(.cancelled):
                     Log.write("Processing cancelled: \(folder.lastPathComponent)")
                 case .failure(let error):
@@ -920,14 +925,106 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         alert.runModal()
     }
 
+    // MARK: - Library
+
+    /// Opens the Library window, optionally with a note selected.
+    func openLibrary(select note: URL? = nil) {
+        guard let settings = info.settings ?? (try? Settings.load()) else {
+            let alert = NSAlert()
+            alert.messageText = "The Library couldn't open"
+            alert.informativeText = "NoteTaker's settings file can't be read. Check Setup explains what's wrong."
+            alert.runModal()
+            return
+        }
+        LibraryWindowController.show(
+            settings: settings,
+            organizer: Extractor(client: OllamaClient(baseURL: settings.ollamaURL), settings: settings),
+            organizerReady: organizerReady, select: note?.path,
+            onCheckSetup: { NoteTakerApp.shared?.showSetup() },
+            onClose: {})
+    }
+
+    @objc private func openLibraryFromMenu() { openLibrary() }
+
+    /// Organizing needs the summary model: the setup check for it is ready.
+    private var organizerReady: Bool {
+        info.report?.checks.first { $0.id == "chat-model" }?.state == .ready
+    }
+
+    /// `--selftest-library`, checks 9 and 10: the app's way into the Library. Check 9
+    /// opens it through the app's own settings, so it runs only when NOTETAKER_HOME and
+    /// NOTETAKER_NOTES_DIR point at a temporary folder (never the real notes).
+    func runLibraryWiringSelfTest() async -> (passed: Int, total: Int) {
+        var passed = 0, total = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String) {
+            total += 1
+            if ok { passed += 1 }
+            Log.write("selftest-library: \(ok ? "PASS" : "FAIL") \(name)\(ok || detail.isEmpty ? "" : " (\(detail))")")
+        }
+        func waitFor(_ seconds: Double, _ condition: () -> Bool) async -> Bool {
+            for _ in 0..<Int(seconds * 10) {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            return condition()
+        }
+
+        // 9. A "Notes ready" notification click opens the Library on that note, with a
+        //    Dock icon while it's open; closing it puts the app back in the menu bar only.
+        let environment = ProcessInfo.processInfo.environment
+        if environment["NOTETAKER_HOME"] == nil || environment["NOTETAKER_NOTES_DIR"] == nil {
+            check("open from notification", false, "run with NOTETAKER_HOME and NOTETAKER_NOTES_DIR set to a temporary folder")
+        } else {
+            _ = await waitFor(10) { infoLoaded }
+            let note = paths.notesDir.appendingPathComponent("2026-12-11 1500 Selftest open.md")
+            let text = NoteWriter.noteText(title: "Selftest open", recorded: NoteWriter.recordedLine(Date()), duration: "1:00",
+                                           speechModel: "selftest", summaryBy: "selftest", warnings: [],
+                                           body: "## Summary\nOpened from a notification.", transcript: "[00:01] You: hi")
+            try? FileManager.default.createDirectory(at: paths.notesDir, withIntermediateDirectories: true)
+            try? text.write(to: note, atomically: true, encoding: .utf8)
+            handleNotificationClick(["path": note.path, "library": true])
+            let key = NoteIndex.key(note.path)
+            let opened = await waitFor(5) {
+                NSApp.activationPolicy() == .regular && LibraryWindowController.current?.model.detail?.summary.path == key
+            }
+            let policyOpen = NSApp.activationPolicy()
+            LibraryWindowController.current?.window?.close()
+            let closed = await waitFor(3) { NSApp.activationPolicy() == .accessory && LibraryWindowController.current == nil }
+            check("open from notification", opened && closed,
+                  "opened \(opened) (policy \(policyOpen.rawValue), selected \(LibraryWindowController.current?.model.selection ?? "none")), closed \(closed)")
+            try? FileManager.default.removeItem(at: note)
+        }
+
+        // 10. The menu has Open Library on ⌘L, above Recent Notes.
+        rebuildMenu()
+        let titles = menu.items.map(\.title)
+        let item = menu.items.first { $0.title == "Open Library" }
+        let above = (titles.firstIndex(of: "Open Library") ?? .max) < (titles.firstIndex(of: "Recent Notes") ?? .min)
+        check("menu item", item?.keyEquivalent == "l" && item?.keyEquivalentModifierMask == .command && above,
+              item.map { "key \($0.keyEquivalent), above Recent Notes \(above)" } ?? "no Open Library item")
+        return (passed, total)
+    }
+
     // MARK: - Notifications
 
-    private func notify(_ title: String, _ body: String, open path: URL? = nil) {
+    /// What clicking a notification does: "Notes ready" opens the note in the Library;
+    /// other notifications that name a file (and those from 0.4) open the file.
+    func handleNotificationClick(_ userInfo: [AnyHashable: Any]) {
+        guard let path = userInfo["path"] as? String else { return }
+        let url = URL(fileURLWithPath: path)
+        if userInfo["library"] as? Bool == true, FileManager.default.fileExists(atPath: path) {
+            openLibrary(select: url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func notify(_ title: String, _ body: String, open path: URL? = nil, inLibrary: Bool = false) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        if let path { content.userInfo = ["path": path.path] }
+        if let path { content.userInfo = inLibrary ? ["path": path.path, "library": true] : ["path": path.path] }
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
@@ -935,8 +1032,14 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let path = response.notification.request.content.userInfo["path"] as? String {
-            DispatchQueue.main.async { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+        let userInfo = response.notification.request.content.userInfo
+        if let path = userInfo["path"] as? String {
+            let library = userInfo["library"] as? Bool ?? false
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    NoteTakerApp.shared?.handleNotificationClick(["path": path, "library": library])
+                }
+            }
         }
         completionHandler()
     }
@@ -1143,6 +1246,10 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         }
 
         menu.addItem(.separator())
+        let library = actionItem("Open Library", #selector(openLibraryFromMenu), symbol: "books.vertical")
+        library.keyEquivalent = "l"
+        library.keyEquivalentModifierMask = .command
+        menu.addItem(library)
         let notes = recentNotes()
         let recent = NSMenuItem(title: "Recent Notes", action: nil, keyEquivalent: "")
         recent.image = symbol("doc.text")
