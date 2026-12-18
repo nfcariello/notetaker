@@ -16,6 +16,7 @@ final class PromptPanel {
     private var panel: NSPanel?
     private var dismissTimer: Timer?
     private(set) var kind: String?
+    private(set) var title: String?
 
     var isShowing: Bool { panel != nil }
 
@@ -24,6 +25,7 @@ final class PromptPanel {
               dismissAfter: TimeInterval? = nil, screen: NSScreen? = nil) {
         close()
         self.kind = kind
+        self.title = title
 
         let width: CGFloat = 410
         let buttonWidth: CGFloat = 132
@@ -129,6 +131,7 @@ final class PromptPanel {
         dismissTimer = nil
         self.panel = nil
         self.kind = nil
+        self.title = nil
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.15
             panel.animator().alphaValue = 0
@@ -138,8 +141,24 @@ final class PromptPanel {
     }
 }
 
+extension PromptPanel {
+    /// The prompt's button with this title (for the call-flow self-test, which clicks it).
+    func button(titled title: String) -> NSButton? {
+        panel?.contentView.flatMap { findButton(titled: title, in: $0) }
+    }
+}
+
+/// The first button in `view`'s subtree with this title.
+func findButton(titled title: String, in view: NSView) -> NSButton? {
+    if let button = view as? NSButton, button.attributedTitle.string == title { return button }
+    for subview in view.subviews {
+        if let found = findButton(titled: title, in: subview) { return found }
+    }
+    return nil
+}
+
 /// Never becomes key, so it can't take typing away from the call window.
-private final class FloatingPanel: NSPanel {
+final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -147,7 +166,7 @@ private final class FloatingPanel: NSPanel {
 /// A rounded button that runs a closure and works on the first click in an
 /// inactive panel. Drawn by hand: a panel that never becomes key would otherwise
 /// show every button grey, and the main choice should stand out.
-private final class ActionButton: NSButton {
+final class ActionButton: NSButton {
     private var handler: (() -> Void)?
     private var prominent = false
 

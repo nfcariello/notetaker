@@ -699,6 +699,30 @@ final class CaptureSession: @unchecked Sendable {
     }
 
     var elapsed: TimeInterval { Date().timeIntervalSince(startedAt) }
+
+    /// For the `--selftest-call-flow` developer check: a session of silent tracks,
+    /// written at once, without touching audio devices or asking for permissions.
+    static func silent(in directory: URL, seconds: Double = 3) -> Result<CaptureSession, Error> {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+                                           AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                                           AVLinearPCMIsFloatKey: false]
+            for name in ["system.wav", "mic.wav"] {
+                let file = try AVAudioFile(forWriting: directory.appendingPathComponent(name), settings: settings)
+                let frames = AVAudioFrameCount(seconds * 16_000)
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames) else {
+                    throw CaptureError("Couldn't make a silent buffer")
+                }
+                buffer.frameLength = frames
+                buffer.floatChannelData?[0].update(repeating: 0, count: Int(frames))
+                try file.write(from: buffer)
+            }
+            return .success(CaptureSession(directory: directory))
+        } catch {
+            return .failure(error)
+        }
+    }
 }
 
 // MARK: - System audio permission

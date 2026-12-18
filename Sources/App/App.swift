@@ -75,6 +75,16 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private let prompt = PromptPanel()
     private var notificationsMuted = false
 
+    // When a full menu bar hides the icon (see MenuBarPlacement).
+    private let indicator = RecordingIndicator()
+    private var menuBarIconHidden = false
+    private var menuBarCheckDisagreements = 0   // ticks in a row the icon looked otherwise
+    private var lastMenuOpen = Date.distantPast
+
+    /// Starts a recording; `--selftest-call-flow` swaps in a silent one.
+    private var startCapture: (URL, String?, @escaping (Result<CaptureSession, Error>) -> Void) -> Void
+        = CaptureSession.start
+
     // Menu items updated live while the menu is open.
     private var headerItem: NSMenuItem?
     private var othersLevelItem: NSMenuItem?
@@ -95,11 +105,10 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         }
         Log.write("Permissions: microphone \(micStatus), system audio \(SystemAudioPermission.status.rawValue)")
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.imagePosition = .imageLeading
         menu.delegate = self
         menu.autoenablesItems = false
-        statusItem.menu = menu
+        // A self-test keeps its icon's remembered position apart from the real app's.
+        statusItem = makeStatusItem(autosaveName: isSelfTest ? "selftest-main" : nil)
 
         try? FileManager.default.createDirectory(at: paths.notesDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: paths.recordingsDir, withIntermediateDirectories: true)
@@ -124,6 +133,16 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         }
         if UserDefaults.standard.bool(forKey: Defaults.offerToRecordCalls) { calls.start() }
 
+        // Developer check: `--selftest-call-flow` clicks through the call pop-ups with a
+        // silent recording (no devices, no permission prompts). Run it with NOTETAKER_HOME,
+        // NOTETAKER_NOTES_DIR and NOTETAKER_RECORDINGS_DIR pointing at a temporary folder.
+        if CommandLine.arguments.contains("--selftest-call-flow") {
+            startCapture = { folder, _, done in done(CaptureSession.silent(in: folder)) }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                await NoteTakerApp.shared?.runCallFlowSelfTest()
+            }
+        }
         // Developer check: `--selftest-prompt` shows the call prompt without a call.
         if CommandLine.arguments.contains("--selftest-prompt") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -167,6 +186,31 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         CommandLine.arguments.contains { $0.hasPrefix("--selftest-") }
     }
 
+    private func makeStatusItem(autosaveName: String? = nil) -> NSStatusItem {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let autosaveName { item.autosaveName = autosaveName }
+        item.button?.imagePosition = .imageLeading
+        item.menu = menu
+        return item
+    }
+
+    /// Opening NoteTaker again (from Finder, Spotlight or Launchpad) shows its menu:
+    /// the way back in when a full menu bar hides the icon.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMenu()
+        return false
+    }
+
+    private func showMenu() {
+        if !menuBarIconHidden, let button = statusItem.button {
+            button.performClick(nil)
+            return
+        }
+        Log.write("Showing the menu at the pointer (the menu bar icon is hidden)")
+        NSApp.activate(ignoringOtherApps: true)
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
     @objc private func showSetup() {
         SetupWindowController.show(model: setupModel)
     }
@@ -182,6 +226,134 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             }
         }
         dump(menu, depth: 0)
+    }
+
+    // MARK: - Self-test: the call flow, clicked through
+
+    /// `--selftest-call-flow`: clicks the call pop-ups' buttons the way a person would
+    /// (mouse events into the real panels), with silent recordings, then crowds the menu
+    /// bar until the icon is hidden and stops a recording from the floating panel.
+    /// Logs one "selftest-flow:" line per check.
+    private func runCallFlowSelfTest() async {
+        var passed = 0, failed = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            if ok { passed += 1 } else { failed += 1 }
+            Log.write("selftest-flow: \(ok ? "PASS" : "FAIL") \(name)\(ok || detail.isEmpty ? "" : " (\(detail))")")
+        }
+        func waitFor(_ seconds: Double, _ condition: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            return condition()
+        }
+        func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+        func noteCount() -> Int {
+            ((try? FileManager.default.contentsOfDirectory(atPath: paths.notesDir.path)) ?? [])
+                .filter { $0.hasSuffix(".md") }.count
+        }
+        func recording() -> Bool { if case .recording = phase { return true } else { return false } }
+        func idleAndDone(after notes: Int) -> Bool {
+            if case .idle = phase { return currentJob == nil && queue.isEmpty && noteCount() > notes }
+            return false
+        }
+        let teams = MeetingApp(name: "Microsoft Teams", family: "selftest-teams", isBrowser: false)
+
+        // 1. A call starts: the offer pop-up appears, and clicking Record starts recording.
+        var notes = noteCount()
+        callStarted(teams)
+        check("offer pop-up appears", prompt.kind == "call-offer", "showing \(prompt.kind ?? "nothing")")
+        check("offer names the app", prompt.title == "Microsoft Teams call detected", prompt.title ?? "no title")
+        check("Record clicked", click(prompt.button(titled: "Record")), "no Record button")
+        check("recording starts", await waitFor(5) { recording() })
+        check("offer pop-up closes", !prompt.isShowing)
+        check("menu bar shows the timer", statusItem.button?.attributedTitle.string.hasPrefix("●") == true)
+
+        // 2. The call ends: the pop-up offers Stop & Summarize, and clicking it makes the note.
+        callEnded(teams)
+        check("call-ended pop-up appears", prompt.kind == "call-ended", "showing \(prompt.kind ?? "nothing")")
+        check("Stop & Summarize clicked", click(prompt.button(titled: "Stop & Summarize")), "no button")
+        check("note written", await waitFor(60) { idleAndDone(after: notes) }, "\(noteCount()) notes")
+
+        // 3. Not Now: nothing records, and that call isn't offered again until it ends.
+        callStarted(teams)
+        check("Not Now clicked", click(prompt.button(titled: "Not Now")), "no Not Now button")
+        await pause(0.5)
+        check("Not Now doesn't record", !recording() && callOffer == nil && !prompt.isShowing)
+        callStarted(teams)
+        check("declined call isn't offered again", !prompt.isShowing)
+        callEnded(teams)
+        check("the decline ends with the call", !declinedCalls.contains(teams.family))
+
+        // 4. Keep Recording: the call ends, the recording goes on.
+        notes = noteCount()
+        callStarted(teams)
+        _ = click(prompt.button(titled: "Record"))
+        _ = await waitFor(5) { recording() }
+        callEnded(teams)
+        check("Keep Recording clicked", click(prompt.button(titled: "Keep Recording")), "no button")
+        await pause(0.5)
+        check("Keep Recording keeps recording", recording())
+        stopAndSummarize()
+        check("note written after stopping from the menu", await waitFor(60) { idleAndDone(after: notes) })
+
+        // 5. A full menu bar hides the icon: the floating panel takes over.
+        var crowd: [NSStatusItem] = []
+        for i in 0..<40 {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.autosaveName = "selftest-crowd-\(i)"
+            item.button?.title = "selftest \(i)"
+            crowd.append(item)
+        }
+        NSStatusBar.system.removeStatusItem(statusItem)
+        statusItem = makeStatusItem(autosaveName: "selftest-hidden")  // the newest icon is hidden first
+        updateStatusButton()
+        check("hidden icon noticed", await waitFor(5) { menuBarIconHidden },
+              "icon window at \(statusItem.button?.window?.frame ?? .zero)")
+        notes = noteCount()
+        toggleRecordingFromShortcut()
+        check("shortcut starts recording", await waitFor(5) { recording() })
+        check("floating panel appears", await waitFor(3) { indicator.isShowing })
+        check("panel's Stop & Summarize clicked", click(indicator.stopButton), "no button")
+        check("note written from the panel", await waitFor(60) { idleAndDone(after: notes) })
+        check("panel closes when done", await waitFor(3) { !indicator.isShowing })
+
+        // 6. Opening NoteTaker again shows the menu at the pointer.
+        let before = lastMenuOpen
+        let cancel = Timer(timeInterval: 1, repeats: false) { _ in
+            MainActor.assumeIsolated { NoteTakerApp.shared?.menu.cancelTracking() }
+        }
+        RunLoop.main.add(cancel, forMode: .common)
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        check("opening again shows the menu", lastMenuOpen > before)
+
+        // Clean up the crowd, the test icon and their remembered positions.
+        crowd.forEach { NSStatusBar.system.removeStatusItem($0) }
+        NSStatusBar.system.removeStatusItem(statusItem)
+        statusItem = makeStatusItem(autosaveName: "selftest-main")
+        updateStatusButton()
+        check("icon shown again", await waitFor(5) { !menuBarIconHidden })
+        for key in UserDefaults.standard.dictionaryRepresentation().keys where key.contains("selftest-") {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        Log.write("selftest-flow: done, \(passed) passed, \(failed) failed")
+    }
+
+    /// Clicks a button the way the mouse does: a mouse-down event into its window, with
+    /// the mouse-up queued for the button's tracking loop.
+    private func click(_ button: NSButton?) -> Bool {
+        guard let button, let window = button.window else { return false }
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return false }
+        NSApp.postEvent(up, atStart: false)
+        window.sendEvent(down)
+        return true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -240,7 +412,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         guard case .idle = phase else { return }
         phase = .starting
         lastFailure = nil
-        recordingCall = calls.activeCalls.first
+        recordingCall = callOffer ?? calls.activeCalls.first  // the call the user chose to record
         clearCallOffer()
         if sound { NSSound(named: "Tink")?.play() }
         updateStatusButton()
@@ -252,7 +424,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         }
 
         let folder = paths.recordingsDir.appendingPathComponent(Format.sessionFolder.string(from: Date()), isDirectory: true)
-        CaptureSession.start(in: folder, microphone: microphoneToRecord()) { result in
+        startCapture(folder, microphoneToRecord()) { result in
             onMain {
                 guard let app = NoteTakerApp.shared else { return }
                 switch result {
@@ -772,6 +944,51 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     private func tick() {
         updateStatusButton()
         updateLiveMenuItems()
+        checkMenuBarIcon()
+        updateIndicator()
+    }
+
+    /// Notices when macOS hides the icon because the menu bar is full.
+    private func checkMenuBarIcon() {
+        let shown = MenuBarPlacement.isShown(itemFrame: statusItem?.button?.window?.frame,
+                                             screens: NSScreen.screens.map { ScreenGeometry($0) })
+        guard shown == menuBarIconHidden else {
+            menuBarCheckDisagreements = 0
+            return
+        }
+        menuBarCheckDisagreements += 1
+        guard menuBarCheckDisagreements >= 2 else { return }  // not a layout pass in between
+        menuBarCheckDisagreements = 0
+        menuBarIconHidden = !shown
+        Log.write(menuBarIconHidden
+                  ? "Menu bar icon hidden: the menu bar is full (recordings show a floating panel instead)"
+                  : "Menu bar icon visible again")
+    }
+
+    /// While the icon is hidden, a floating panel shows the recording (with Stop) and
+    /// the processing after it. Gives way to the call pop-ups, which sit in the same spot.
+    private func updateIndicator() {
+        guard menuBarIconHidden, !prompt.isShowing else {
+            indicator.close()
+            return
+        }
+        let screen = statusItem.button?.window?.screen
+        let stop: () -> Void = { NoteTakerApp.shared?.endRecording(sound: true) }
+        switch phase {
+        case .recording(let session):
+            indicator.show(.recording(elapsed: Format.clock(session.elapsed)), screen: screen, onStop: stop)
+        case .starting:
+            indicator.show(.working("Starting to record…"), screen: screen, onStop: stop)
+        case .saving:
+            indicator.show(.working("Saving the recording…"), screen: screen, onStop: stop)
+        case .idle:
+            if let job = currentJob {
+                let percent = job.progress.map { " · \(Int($0 * 100))%" } ?? ""
+                indicator.show(.working("Making notes\(percent)"), screen: screen, onStop: stop)
+            } else {
+                indicator.close()
+            }
+        }
     }
 
     private func updateStatusButton() {
@@ -798,7 +1015,7 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
                 button.toolTip = "NoteTaker: \(job.status)"
             } else if let offer = callOffer {
                 button.image = symbol("record.circle")
-                button.title = " Record?"
+                button.title = ""  // the pop-up says it; a wider icon is the first to be hidden
                 button.toolTip = "NoteTaker: \(offer.name) call detected"
             } else {
                 button.image = symbol(lastFailure == nil ? "waveform" : "exclamationmark.triangle")
@@ -815,6 +1032,10 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
     }
 
     // MARK: - Menu
+
+    func menuWillOpen(_ menu: NSMenu) {
+        lastMenuOpen = Date()
+    }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         refreshInfo()
@@ -1138,5 +1359,17 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         container.addSubview(field)
         item.view = container
         return item
+    }
+}
+
+extension ScreenGeometry {
+    init(_ screen: NSScreen) {
+        var notch: ClosedRange<CGFloat>?
+        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            // Make the areas global if they come in the screen's own coordinates.
+            let dx = screen.frame.contains(CGPoint(x: right.midX, y: right.midY)) ? 0 : screen.frame.minX
+            if right.minX > left.maxX { notch = (left.maxX + dx)...(right.minX + dx) }
+        }
+        self.init(frame: screen.frame, notch: notch)
     }
 }
