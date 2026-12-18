@@ -88,6 +88,41 @@ final class SpeakerAttribution {
         return remote(start, end)
     }
 
+    /// Below this (relative to a track's typical speech level) a moment counts as silent.
+    static let silence: Float = 0.02
+
+    /// Like `who`, but nil when neither track has sound over the span, so the
+    /// levels say nothing about who spoke.
+    private func whoIfAudible(_ start: Double, _ end: Double) -> String? {
+        if let micEnvelope, let systemEnvelope,
+           max(level(micEnvelope, start, end), level(systemEnvelope, start, end)) < Self.silence {
+            return nil
+        }
+        return who(start, end)
+    }
+
+    /// A speaker for every word. A word whose span is silent on both tracks (whisper.cpp
+    /// sometimes places one in the pause before it's said) goes with the next word that
+    /// has sound, or the previous one at the end of a segment.
+    private func speakers(_ words: [Word], segment: Segment) -> [String] {
+        let heard = words.map { whoIfAudible($0.start, $0.end) }
+        guard heard.contains(where: { $0 != nil }) else {
+            return Array(repeating: who(segment.start, segment.end), count: words.count)
+        }
+        var result = [String](repeating: "", count: words.count)
+        var next: String?
+        for i in words.indices.reversed() {
+            if let speaker = heard[i] { next = speaker }
+            result[i] = heard[i] ?? next ?? ""
+        }
+        var previous: String?
+        for i in words.indices {
+            if heard[i] != nil { previous = result[i] }
+            if result[i].isEmpty { result[i] = previous ?? "" }
+        }
+        return result
+    }
+
     /// Transcript lines, split wherever the speaker changes.
     func lines(_ segments: [Segment]) -> [TranscriptLine] {
         guard useful else {
@@ -101,8 +136,7 @@ final class SpeakerAttribution {
                 continue
             }
             var runs: [(speaker: String, words: [Word])] = []
-            for word in segment.words {
-                let speaker = who(word.start, word.end)
+            for (word, speaker) in zip(segment.words, speakers(segment.words, segment: segment)) {
                 if let last = runs.last, last.speaker == speaker {
                     runs[runs.count - 1].words.append(word)
                 } else {

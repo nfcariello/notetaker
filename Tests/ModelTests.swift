@@ -24,6 +24,14 @@ func sha256Hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(fo
         #expect(ModelCatalog.speakerEmbedding.sha256 == "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b")
     }
 
+    /// Parity with 0.3.1, whose default was Whisper medium.en: on the parity call,
+    /// whisper.cpp medium.en matched it while Turbo q5_0 added a hallucinated line.
+    @Test func defaultIsMediumEnglishLikeVersion031() {
+        #expect(ModelCatalog.defaultSpeechModelID == "medium.en-q5_0")
+        #expect(ModelCatalog.speechModel(id: "medium.en-q5_0")!.label == "Medium (recommended)")
+        #expect(ModelCatalog.speechModel(id: "large-v3-turbo-q5_0")!.label == "Turbo (fast, any language)")
+    }
+
     @Test func legacyMapping() {
         let expected = [
             "tiny.en": "tiny.en", "tiny": "tiny.en", "base.en": "base.en", "base": "base.en",
@@ -73,7 +81,8 @@ func sha256Hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(fo
         #expect(try Data(contentsOf: store.location(of: model)) == data)
         #expect(progress.values.last == 1.0)
         #expect(progress.values == progress.values.sorted())
-        #expect(progress.values.count > 2)
+        // How often progress is reported is ProgressStepTests' job: under a parallel test
+        // run URLSession may hand the stub's chunks over in one go.
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".part") }
         #expect(leftovers.isEmpty)
     }
@@ -133,4 +142,29 @@ final class ProgressLog {
     private var storage: [Double] = []
     func add(_ value: Double) { lock.lock(); storage.append(value); lock.unlock() }
     var values: [Double] { lock.lock(); defer { lock.unlock() }; return storage }
+}
+
+@Suite struct ProgressStepTests {
+    @Test func reportsEveryChunkThatAdvancesAPercent() {
+        var steps = ProgressSteps(total: 1_048_576)
+        let reported = (1...16).compactMap { steps.received(Int64($0) * 65_536) }
+        #expect(reported.count == 16)
+        #expect(reported == reported.sorted())
+        #expect(reported.last == 1.0)
+    }
+
+    /// The first chunk (the download has started), then every 1% step, and always 100%
+    /// even when the last step is smaller.
+    @Test func skipsAdvancesUnderOnePercent() {
+        var steps = ProgressSteps(total: 10_000)
+        let reported = (1...10_000).compactMap { steps.received(Int64($0)) }
+        #expect(reported.first == 0.0001)
+        #expect(reported.count == 101)
+        #expect(reported.last == 1.0)
+    }
+
+    @Test func unknownSizeReportsNothing() {
+        var steps = ProgressSteps(total: 0)
+        #expect(steps.received(500) == nil)
+    }
 }

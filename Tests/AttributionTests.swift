@@ -69,6 +69,30 @@ func segment(_ words: [(String, Double, Double)]) -> Segment {
         #expect(a.lines([seg]) == [TranscriptLine(start: 0, speaker: "Them", text: "Hi there all good")])
     }
 
+    /// whisper.cpp can give a word a span that falls in the silence around it ("I" at
+    /// 62.80–62.80 s when the speech starts at 62.91 s). With no sound on either track
+    /// there's no evidence, so the word goes with the next word that has some: here
+    /// your reply right after someone on the call. (Seen in the parity call.)
+    @Test func silentWordsTakeTheNextSpokenWordsSpeaker() {
+        let a = SpeakerAttribution(micEnvelope: envelope([(3.3, 0), (1.3, 1.0), (0.3, 0), (1.1, 1.0)]),
+                                   systemEnvelope: envelope([(3, 1.0), (3, 0)]), turns: nil)
+        let call = segment([(" One", 0, 1), (" two", 1, 2), (" three.", 2, 3)])
+        let reply = segment([(" I", 3.05, 3.05), (" can", 3.1, 3.15), (" take", 3.3, 4), (" that.", 4, 4.6),
+                             (" I'll", 4.65, 4.85), (" have", 4.9, 5.5), (" a", 5.5, 5.6), (" plan.", 5.6, 6)])
+        #expect(a.lines([call, reply]) == [
+            TranscriptLine(start: 0, speaker: "Them", text: "One two three."),
+            TranscriptLine(start: 3.05, speaker: "You", text: "I can take that. I'll have a plan."),
+        ])
+    }
+
+    @Test func trailingSilentWordsKeepThePreviousSpeaker() {
+        let a = SpeakerAttribution(micEnvelope: envelope([(2, 1.0), (1.5, 0)]),
+                                   systemEnvelope: envelope([(3.5, 0)]), turns: nil)
+        let seg = segment([(" We", 0, 0.5), (" should", 0.5, 1), (" go", 1, 2),
+                           (" right", 2.1, 2.2), (" now", 2.3, 2.4), (" then.", 2.5, 2.6)])
+        #expect(a.lines([seg]) == [TranscriptLine(start: 0, speaker: "You", text: "We should go right now then.")])
+    }
+
     @Test func segmentWithoutWordsUsesWholeSpan() {
         let a = SpeakerAttribution(micEnvelope: envelope([(5, 1.0)]), systemEnvelope: envelope([(5, 0.1)]), turns: nil)
         let seg = Segment(start: 1, end: 2, text: "Hello.", words: [])

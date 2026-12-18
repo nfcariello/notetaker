@@ -58,6 +58,24 @@ final class ModelStore {
     }
 }
 
+/// Which download progress to report: every advance of at least 1%.
+struct ProgressSteps {
+    let total: Int64
+    private var lastReported = -1.0
+
+    init(total: Int64) { self.total = total }
+
+    /// The fraction to report now that `received` bytes are in, or nil.
+    mutating func received(_ received: Int64) -> Double? {
+        guard total > 0 else { return nil }
+        let fraction = min(1.0, Double(received) / Double(total))
+        let finished = fraction == 1.0 && lastReported < 1.0
+        guard finished || fraction - lastReported >= 0.01 - 1e-9 else { return nil }
+        lastReported = fraction
+        return fraction
+    }
+}
+
 /// One HTTP download written to disk chunk by chunk, hashing as it goes.
 private final class StreamingDownload: NSObject, URLSessionDataDelegate {
     private let file: ModelFile
@@ -67,7 +85,7 @@ private final class StreamingDownload: NSObject, URLSessionDataDelegate {
     private var handle: FileHandle?
     private var hasher = SHA256()
     private var received: Int64 = 0
-    private var lastReported = -1.0
+    private var steps: ProgressSteps
     private var failure: Error?
     private var continuation: CheckedContinuation<String, Error>?
     private var task: URLSessionDataTask?
@@ -78,6 +96,7 @@ private final class StreamingDownload: NSObject, URLSessionDataDelegate {
         self.destination = destination
         self.configuration = configuration
         self.progress = progress
+        self.steps = ProgressSteps(total: file.bytes)
     }
 
     /// The hex SHA-256 of what was written.
@@ -120,11 +139,7 @@ private final class StreamingDownload: NSObject, URLSessionDataDelegate {
         }
         hasher.update(data: data)
         received += Int64(data.count)
-        let fraction = file.bytes > 0 ? min(1.0, Double(received) / Double(file.bytes)) : 0
-        if fraction - lastReported >= 0.01 {
-            lastReported = fraction
-            progress(fraction)
-        }
+        if let fraction = steps.received(received) { progress(fraction) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

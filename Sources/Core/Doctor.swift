@@ -99,7 +99,7 @@ enum Doctor {
                                : "\(Int((Double(bytes) / 1e6).rounded())) MB"
     }
 
-    /// "Turbo (recommended)" → "Turbo".
+    /// "Medium (recommended)" → "Medium".
     private static func shortName(_ model: SpeechModel) -> String {
         model.label.components(separatedBy: " (").first ?? model.label
     }
