@@ -97,6 +97,15 @@ private struct IndexFixture {
         #expect(try f.index.notes(.all).map(\.title) == ["B"])
     }
 
+    @Test func pathsAreCanonical() throws {
+        let f = try IndexFixture()
+        let url = try f.add(organizedNote(title: "A"), "a.md")   // indexed by its /var/… path
+        #expect(try f.index.sync(notesDir: f.dir) == SyncReport(unchanged: 1))  // listed as /private/var/…
+        #expect(try f.index.notes(.all).count == 1)
+        try f.index.remove(path: url.path)
+        #expect(try f.index.notes(.all).isEmpty)
+    }
+
     @Test func syncSkipsUnreadableAndHidden() throws {
         let f = try IndexFixture()
         try FileManager.default.createDirectory(at: f.dir.appendingPathComponent(".notetaker"), withIntermediateDirectories: true)

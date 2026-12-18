@@ -106,7 +106,14 @@ final class NoteIndex: @unchecked Sendable {
 
     // MARK: Writing
 
-    func upsert(path: String, document doc: NoteDocument, size: Int64, modified: Double, hash: String) throws {
+    /// The one form a note's path takes in the index (a folder listing can name the same
+    /// file through a symlink, e.g. /private/var vs /var).
+    static func key(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    }
+
+    func upsert(path rawPath: String, document doc: NoteDocument, size: Int64, modified: Double, hash: String) throws {
+        let path = Self.key(rawPath)
         let properties = doc.properties
         let parseError: Bool
         if case .invalid = doc.block { parseError = true } else { parseError = false }
@@ -151,7 +158,7 @@ final class NoteIndex: @unchecked Sendable {
     }
 
     func remove(path: String) throws {
-        try transaction { try deleteRows(path) }
+        try transaction { try deleteRows(Self.key(path)) }
     }
 
     private func deleteRows(_ path: String) throws {
@@ -175,7 +182,7 @@ final class NoteIndex: @unchecked Sendable {
         var seen = Set<String>()
         for url in files {
             guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
-            let path = url.path
+            let path = Self.key(url.path)
             seen.insert(path)
             let size = Int64(values.fileSize ?? 0)
             let mtime = values.contentModificationDate?.timeIntervalSince1970 ?? 0
