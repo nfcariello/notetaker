@@ -8,11 +8,28 @@ import Testing
                           settings: try Settings.load(environment: home.environment))
     }
 
-    @Test func promptsAreVerbatimFromVersion031() {
-        // SHA-256 of notetaker/summarize.py's prompts at commit f12c26d.
-        #expect(sha256Hex(Data(Summarizer.systemPrompt.utf8)) == "43995029df6b83eabe1a40aa0dea6a98d00e06bd3c58f3fcfa10fe184b2ec663")
-        #expect(sha256Hex(Data(Summarizer.partialPrompt.utf8)) == "fb6dae43cb080bc1e5b7e15b5e231a78d75facb2033a20ec2bfa00b5928d20c0")
-        #expect(sha256Hex(Data(Summarizer.mergePrompt.utf8)) == "2b375374f4dcdeff98806f7de4910ac75be07cc5b4a12fd11f8f674d28244e43")
+    @Test func promptsAskForTheFormatTheAppReads() {
+        // NoteDocument finds "## Summary", the Library reads "- [ ]" lines, the title comes from "TITLE:".
+        for prompt in [Summarizer.systemPrompt, Summarizer.mergePrompt] {
+            for part in ["TITLE:", "## Summary", "## Key Points", "## Decisions", "## Action Items", "## Open Questions", "- [ ] "] {
+                #expect(prompt.contains(part), "missing \(part)")
+            }
+        }
+        #expect(Summarizer.partialPrompt.contains("- [ ] "))
+    }
+
+    @Test func consecutiveLinesFromOneSpeakerJoin() {
+        let transcript = "[00:01] You: Hi\n[00:03] You: there.\n[00:05] Speaker 1: OK\n\n[00:09] Speaker 1: yes\n(no speech)\n[00:12] You: bye"
+        #expect(Summarizer.compact(transcript) == "[00:01] You: Hi there.\n[00:05] Speaker 1: OK yes\n(no speech)\n[00:12] You: bye")
+    }
+
+    @Test func joinedTurnsStayShortEnoughToChunk() {
+        let line = "[00:01] Them: " + String(repeating: "word ", count: 17)
+        let compacted = Summarizer.compact(Array(repeating: line, count: 200).joined(separator: "\n"))
+        let lines = compacted.components(separatedBy: "\n")
+        #expect(lines.count > 5)
+        #expect(lines.allSatisfy { $0.count <= Summarizer.maxTurnLength + line.count })
+        #expect(lines.allSatisfy { $0.hasPrefix("[00:01] Them: ") })
     }
 
     @Test func effectiveModelPrefersNewestNonEmbed() async throws {
@@ -47,7 +64,7 @@ import Testing
         let messages = try #require(jsonObject(chats[0].1)["messages"] as? [[String: String]])
         #expect(messages == [
             ["role": "system", "content": Summarizer.systemPrompt],
-            ["role": "user", "content": "TRANSCRIPT:\n[00:01] You: hello"],
+            ["role": "user", "content": "<transcript>\n[00:01] You: hello\n</transcript>\n\n" + Summarizer.closingInstruction],
         ])
     }
 
@@ -57,8 +74,9 @@ import Testing
             let messages = jsonObject(body)["messages"] as? [[String: String]] ?? []
             return chatReply(messages.first?["content"] == Summarizer.mergePrompt ? "TITLE: Long\nmerged" : "- partial")
         }
-        let line = "[00:01] Them: " + String(repeating: "word ", count: 17) + "\n"   // 100 characters
-        let transcript = String(String(repeating: line, count: 1000).dropLast())        // 100k characters
+        // Alternating speakers, so joining lines doesn't shrink it: 100k characters.
+        let transcript = (0..<1000).map { "[00:01] Speaker \($0 % 2 + 1): " + String(repeating: "word ", count: 16) + "x" }
+            .joined(separator: "\n")
         let result = try await summarizer(base, ["NOTETAKER_CHUNK_THRESHOLD": "90000"]).summarize(transcript)
         #expect(result.markdown == "TITLE: Long\nmerged")
         let chats = StubURLProtocol.received(base).filter { $0.0.url?.path == "/api/chat" }
@@ -67,7 +85,10 @@ import Testing
         let temperatures = chats.compactMap { (jsonObject($0.1)["options"] as? [String: Any])?["temperature"] as? Double }
         #expect(temperatures == [0.1, 0.1, 0.2])
         let merge = try #require((jsonObject(chats[2].1)["messages"] as? [[String: String]])?.last?["content"])
-        #expect(merge == "PARTIAL NOTES:\n### Part 1\n- partial\n\n### Part 2\n- partial")
+        #expect(merge == "<partial_notes>\n### Part 1\n- partial\n\n### Part 2\n- partial\n</partial_notes>\n\n" + Summarizer.mergeClosingInstruction)
+        let part = try #require((jsonObject(chats[0].1)["messages"] as? [[String: String]])?.last?["content"])
+        #expect(part.hasPrefix("<transcript_part>\n[00:01] Speaker 1: word"))
+        #expect(part.hasSuffix("</transcript_part>\n\n" + Summarizer.partialClosingInstruction))
     }
 
     @Test func chunksAt60k() {

@@ -221,7 +221,7 @@ Everything is saved to `~/Library/Application Support/NoteTaker/settings.toml`.
 | `separate_speakers` | `true` | tell voices on the call apart |
 | `speaker_merge` | `0.65` | how alike two voices must sound to be one person: lower it if one person shows up as two speakers, raise it if two people are merged |
 | `speaker_threshold` | `0.5` | the first, strict pass that `speaker_merge` refines; best left as is |
-| `chunk_threshold` | `90000` | longer transcripts are summarized in parts |
+| `chunk_threshold` | `90000` | longer transcripts (counted after each speaker's consecutive lines are joined) are summarized in parts, then merged |
 | `my_name` | `""` | your name as people say it in meetings, so organizing never lists you among the people (you're always You) |
 
 Any setting can also come from an environment variable, `NOTETAKER_<SETTING>`
@@ -382,8 +382,10 @@ ThirdParty/licenses/    licenses of the bundled engines (also inside the app)
   `NoteTaker process <recording>`, so a crash in an engine can't take the menu bar app
   down and the models' memory is freed afterwards. It mixes the tracks, transcribes
   them with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (Metal on Apple
-  silicon), works out who said what, then asks Ollama for the notes. Progress comes
-  back to the menu line by line.
+  silicon), works out who said what, then asks Ollama for the notes. The model gets
+  the transcript first, with each speaker's consecutive lines joined into one turn,
+  and the instructions after it, where models (small ones above all) follow them best.
+  Progress comes back to the menu line by line.
 - **Organizing:** the summary model reads the new note (its summary sections and
   action items, or the start of the transcript if there's no summary), along with the people, projects and tags you already use, and answers in a fixed JSON
   shape. Names are matched to your existing ones (renames and merges included), and
@@ -407,6 +409,12 @@ ThirdParty/licenses/    licenses of the bundled engines (also inside the app)
 - **The menu shows a warning** (Ollama not reachable, a model missing). Click
   **Check Setup…**: each row says what's wrong and has a button to fix it. **Show Log**
   opens the log, which records each step.
+- **Summaries are thin or miss action items.** The summary model matters most: small
+  models (around 4B) catch the main points but drop details and smaller tasks. If your
+  Mac has the memory, pick a larger model under **Summaries ▸** (the Setup window
+  suggests one for your Mac). Meetings longer than about an hour and a half are
+  summarized in parts and then merged; if your model and memory allow, raising
+  `num_ctx` and `chunk_threshold` together keeps more of a meeting in one piece.
 - **Speakers are mixed up.** Voice separation is most reliable with a few clearly
   different voices; quick back-and-forth and people talking over each other cause
   most mistakes. If one person keeps showing up as two speakers, lower
