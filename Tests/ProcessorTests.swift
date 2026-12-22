@@ -45,7 +45,7 @@ final class FakeOrganizer: Organizing, @unchecked Sendable {
     /// Throws `error` only from this call on (1-based); nil means every call.
     var errorFromCall: Int?
     func extract(_ input: ExtractionInput) async throws -> Extraction {
-        lock.lock(); _inputs.append(input); let call = _inputs.count; lock.unlock()
+        let call = lock.withLock { _inputs.append(input); return _inputs.count }
         if delayNanoseconds > 0 { try await Task.sleep(nanoseconds: delayNanoseconds) }
         if let error, call >= (errorFromCall ?? 1) { throw error }
         return extraction
