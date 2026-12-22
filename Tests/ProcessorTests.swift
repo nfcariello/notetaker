@@ -41,9 +41,13 @@ final class FakeOrganizer: Organizing, @unchecked Sendable {
     private let lock = NSLock()
     private var _inputs: [ExtractionInput] = []
     var inputs: [ExtractionInput] { lock.lock(); defer { lock.unlock() }; return _inputs }
+    var delayNanoseconds: UInt64 = 0
+    /// Throws `error` only from this call on (1-based); nil means every call.
+    var errorFromCall: Int?
     func extract(_ input: ExtractionInput) async throws -> Extraction {
-        lock.lock(); _inputs.append(input); lock.unlock()
-        if let error { throw error }
+        lock.lock(); _inputs.append(input); let call = _inputs.count; lock.unlock()
+        if delayNanoseconds > 0 { try await Task.sleep(nanoseconds: delayNanoseconds) }
+        if let error, call >= (errorFromCall ?? 1) { throw error }
         return extraction
     }
 }

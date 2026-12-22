@@ -84,10 +84,13 @@ struct Vocabulary: Codable, Equatable {
         return tag.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
+    /// A name's canonical form: an exact entry first, else the entry listing it as an
+    /// alias (in a fixed order, so every run picks the same one).
     private static func canonicalName(_ value: String, in table: [String: [String]]) -> String {
-        for (canonical, aliases) in table where canonical.caseInsensitiveCompare(value) == .orderedSame
-            || aliases.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
-            return canonical
+        if let key = table.keys.sorted().first(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) { return key }
+        for key in table.keys.sorted()
+        where table[key]!.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+            return key
         }
         return value
     }
@@ -110,10 +113,15 @@ struct Vocabulary: Codable, Equatable {
         }
     }
 
-    private static func alias(_ old: String, to new: String, in table: inout [String: [String]]) {
+    private static func alias(_ old: String, to target: String, in table: inout [String: [String]]) {
+        // Renaming to a name that is itself an alias means renaming to that alias's entry.
+        let new = canonicalName(target, in: table)
         var moved: [String] = []
         if let key = table.keys.first(where: { $0.caseInsensitiveCompare(old) == .orderedSame }), key != new {
             moved = table.removeValue(forKey: key) ?? []
+        }
+        for key in table.keys where key != new {  // a name is an alias of one entry only
+            table[key]!.removeAll { name in ([old] + moved).contains { $0.caseInsensitiveCompare(name) == .orderedSame } }
         }
         var aliases = table[new] ?? []
         for name in [old] + moved where name.caseInsensitiveCompare(new) != .orderedSame

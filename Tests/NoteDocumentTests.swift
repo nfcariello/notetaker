@@ -27,6 +27,46 @@ func tempFolder() throws -> URL {
 private func lines(_ text: String) -> [String] { text.components(separatedBy: "\n") }
 
 @Suite struct NoteDocumentTests {
+    @Test func bomNoteGetsOneBlock() throws {
+        let dir = try TempHome().url
+        let url = try writeNote("\u{FEFF}---\ntags: [x]\n---\n# Notes\n", "bom.md", in: dir)
+        try NoteFile.update(url) { text in
+            NoteDocument(text: text, fileName: "bom.md").withProperties(sampleProperties)
+        }
+        let data = try Data(contentsOf: url)
+        #expect(data.starts(with: [0xEF, 0xBB, 0xBF, 0x2D, 0x2D, 0x2D]))
+        let text = try NoteFile.read(url).text
+        #expect(text.components(separatedBy: "---\n").count == 3)  // one block: two fences
+        #expect(text.hasSuffix("---\n# Notes\n"))
+    }
+
+    @Test func updateKeepsFileMetadata() throws {
+        let dir = try TempHome().url
+        let url = try writeNote(version04Note(), "meta.md", in: dir)
+        let created = Date(timeIntervalSince1970: 1_772_323_200)  // 2026-03-01
+        try FileManager.default.setAttributes([.creationDate: created, .posixPermissions: 0o600], ofItemAtPath: url.path)
+        let tag = Data("finder-tag-red".utf8)
+        _ = tag.withUnsafeBytes { setxattr(url.path, "com.apple.metadata:_kMDItemUserTags", $0.baseAddress, tag.count, 0, 0) }
+        try NoteFile.update(url) { $0 + "\nAdded.\n" }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        #expect(abs(((attributes[.creationDate] as? Date) ?? .distantPast).timeIntervalSince(created)) < 1)
+        #expect((attributes[.posixPermissions] as? Int) == 0o600)
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let length = getxattr(url.path, "com.apple.metadata:_kMDItemUserTags", &buffer, buffer.count, 0, 0)
+        #expect(length == tag.count && Data(buffer.prefix(max(0, length))) == tag)
+        #expect(try String(contentsOf: url, encoding: .utf8).hasSuffix("Added.\n"))
+    }
+
+    @Test func updateThroughSymlinkKeepsLink() throws {
+        let dir = try TempHome().url
+        let target = try writeNote(version04Note(), "real.md", in: dir)
+        let link = dir.appendingPathComponent("link.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        try NoteFile.update(link) { $0 + "\nAdded.\n" }
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == target.path)
+        #expect(try String(contentsOf: target, encoding: .utf8).hasSuffix("Added.\n"))
+    }
+
     @Test func parsesActionItemVariants() throws {
         let a = try #require(ActionItem.parse("- [ ] Send the budget — You · due 2026-12-19", at: 3))
         #expect(a == ActionItem(line: 3, done: false, task: "Send the budget", owner: "You", due: "2026-12-19"))

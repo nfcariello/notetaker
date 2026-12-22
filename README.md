@@ -140,10 +140,14 @@ When you select a note, its properties appear above it:
   picks from. A type that isn't on the list becomes Other.
 
 **Organize Older Notes…** (in the app menu while the Library is open) adds properties
-to every note that doesn't have them yet, such as notes from 0.4. It first copies those
-notes to `~/Library/Application Support/NoteTaker/backups/<date and time>/`, then asks
-your summary model about each one. Notes it couldn't organize are listed at the end;
-nothing in them changed. A single note can be organized with its **Organize** button.
+to every note NoteTaker made that doesn't have them yet, such as notes from 0.4. It
+first copies those notes to `~/Library/Application Support/NoteTaker/backups/<date and time>/`,
+then asks your summary model about each one. Notes it couldn't organize are listed at
+the end; nothing in them changed. If Ollama stops partway, it says how many it finished;
+run it again later for the rest. A single note, including one NoteTaker didn't make, can
+be organized with its **Organize** button. A note that already has properties of its own
+(from Obsidian, say) keeps them: its title, date and status stay, and new people, projects
+and tags are added after its own.
 
 Edits you make in another editor show up in the Library as you save them.
 
@@ -400,10 +404,11 @@ ThirdParty/licenses/    licenses of the bundled engines (also inside the app)
   different voices; quick back-and-forth and people talking over each other cause
   most mistakes. If one person keeps showing up as two speakers, raise
   `speaker_threshold` (e.g. to `0.6`); if two people are merged, lower it.
-- **The Library looks out of date, or the Setup window says the search index can't be
-  opened.** Click **Rebuild Index** on the Notes folder row in **Check Setup…** (or run
-  `NoteTaker doctor --install`). It rebuilds the index from your notes; the notes
-  themselves aren't touched.
+- **The Library looks out of date.** It catches up with your notes each time it opens and
+  whenever a note changes; `NoteTaker reindex` does the same from the command line.
+- **The Setup window says the search index can't be opened.** Click **Rebuild Index** on
+  the Notes folder row in **Check Setup…** (or run `NoteTaker doctor --install`). It
+  rebuilds the index from your notes; the notes themselves aren't touched.
 - **A note couldn't be organized.** Usually Ollama wasn't running or the model's answer
   couldn't be used. The note is complete without properties; select it in the Library
   and click **Organize** to try again. If the Library says it can't read a note's

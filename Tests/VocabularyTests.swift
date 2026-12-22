@@ -65,4 +65,15 @@ import Testing
         #expect(Vocabulary.similar("ui", in: ["ai"]) == nil)
         #expect(Vocabulary.similar("budget", in: ["budget"]) == nil)
     }
+
+    @Test func aliasToAnAliasUsesItsCanonicalName() {
+        var vocabulary = Vocabulary.empty
+        vocabulary.people = ["Priya Nair": ["Priya"]]
+        vocabulary.alias("P. Nair", to: "Priya", .person)
+        #expect(vocabulary.people == ["Priya Nair": ["Priya", "P. Nair"]])
+        for _ in 0..<20 {
+            #expect(vocabulary.canonical("Priya", .person) == "Priya Nair")
+            #expect(vocabulary.canonical("P. Nair", .person) == "Priya Nair")
+        }
+    }
 }

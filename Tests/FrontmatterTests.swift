@@ -18,6 +18,21 @@ let sampleProperties = NoteProperties(
 let samplePropertiesText = "---\ntitle: Weekly sync\ndate: 2026-12-17T14:00\nduration_min: 32\ntype: Team meeting\npeople:\n  - Alex Kim\nprojects: []\ntags:\n  - budget\nsummary: Agreed to trim the budget.\nstatus: review\nnotetaker: 1\n---\n"
 
 @Suite struct FrontmatterTests {
+    @Test func commentsAndBlankLinesSurviveEdits() throws {
+        var b = try #require(block("---\ntitle: A\n\n# attendees\npeople:\n  - X\n---\n"))
+        b.set("title", scalar: "B")
+        b.set("people", list: ["X", "Y"])
+        #expect(b.text == "---\ntitle: B\n\n# attendees\npeople:\n  - X\n  - Y\n---\n")
+    }
+
+    @Test func foldedValuesRead() throws {
+        let b = try #require(block("---\nsummary: Agreed the launch budget; Alex books the venue and Priya drafts the\n  hiring plan.\ntitle: \"Weekly\n  sync\"\ntags:\n  - a long\n    tag\n  - short\n---\n"))
+        #expect(b.scalar("summary") == "Agreed the launch budget; Alex books the venue and Priya drafts the hiring plan.")
+        #expect(b.scalar("title") == "Weekly sync")
+        #expect(b.list("tags") == ["a long tag", "short"])
+        #expect(isInvalid("---\nsummary: |\n  literal block\n---\n"))
+    }
+
     @Test func absentWhenNoOpeningFence() {
         let (parsed, body) = Frontmatter.parse("# Title\n")
         #expect(parsed == .absent)

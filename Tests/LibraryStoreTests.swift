@@ -143,13 +143,89 @@ struct LibraryFixture {
     @Test func organizeAllStopsWhenOllamaUnreachable() async throws {
         let f = try LibraryFixture()
         let one = try f.add(version04Note(title: "One"), "one.md")
-        let before = try f.text(one)
+        let two = try f.add(version04Note(title: "Two"), "two.md")
+        let secondBefore = try f.text(two)
         _ = try await f.store.refresh()
         f.organizer.error = OllamaError.unreachable("http://x")
-        await #expect(throws: OllamaError.unreachable("http://x")) { _ = try await f.store.organizeAll { _, _ in } }
-        #expect(try f.text(one) == before)
+        f.organizer.errorFromCall = 2
+        let report = try await f.store.organizeAll { _, _ in }
+        #expect(report.organized == 1 && report.failed.isEmpty)
+        #expect(report.stopped == OllamaError.unreachable("http://x").localizedDescription)
+        #expect(report.backup != nil)
+        #expect(try f.text(one).hasPrefix("---\n"))
+        #expect(try f.text(two) == secondBefore)
         let backups = try FileManager.default.contentsOfDirectory(atPath: f.settings.backupsDir.path)
         #expect(backups.count == 1)
+    }
+
+    static let foreignNote = "---\ntags: [work, urgent]\ndate: 2024-05-01\nstatus: draft\n---\n# Idea\n\nSome thoughts about the launch.\n"
+
+    @Test func organizeKeepsForeignProperties() async throws {
+        let f = try LibraryFixture()
+        let path = try f.add(Self.foreignNote, "idea.md")
+        _ = try await f.store.refresh()
+        try await f.store.organize(path: path)
+        let text = try f.text(path)
+        guard case .valid(let block) = Frontmatter.parse(text).block else { Issue.record("invalid: \(text)"); return }
+        #expect(block.list("tags") == ["work", "urgent", "budget"])
+        #expect(block.scalar("date") == "2024-05-01")
+        #expect(block.scalar("status") == "draft")
+        #expect(block.list("people") == ["Alex Kim"] && block.scalar("notetaker") == "1")
+        #expect(f.organizer.inputs.first?.notes.contains("Some thoughts about the launch.") == true)
+        #expect(Frontmatter.parse(text).body == "# Idea\n\nSome thoughts about the launch.\n")
+        #expect(try await f.store.counts().review == 0)  // its own status isn't NoteTaker's review
+    }
+
+    @Test func editsOnForeignBlockKeepValues() async throws {
+        let f = try LibraryFixture()
+        let path = try f.add(Self.foreignNote, "idea.md")
+        _ = try await f.store.refresh()
+        try await f.store.edit(path: path, .add(.tag, "hiring"))
+        guard case .valid(let added) = Frontmatter.parse(try f.text(path)).block else { Issue.record("invalid"); return }
+        #expect(added.list("tags") == ["work", "urgent", "hiring"])
+        #expect(added.scalar("date") == "2024-05-01" && added.scalar("status") == "draft")
+        try await f.store.edit(path: path, .remove(.tag, "urgent"))
+        guard case .valid(let removed) = Frontmatter.parse(try f.text(path)).block else { Issue.record("invalid"); return }
+        #expect(removed.list("tags") == ["work", "hiring"])
+        try await f.store.edit(path: path, .setStatus(.done))
+        guard case .valid(let reviewed) = Frontmatter.parse(try f.text(path)).block else { Issue.record("invalid"); return }
+        #expect(reviewed.scalar("status") == "done")
+    }
+
+    @Test func organizeAllOnlyTouchesNoteTakerNotesWithText() async throws {
+        let f = try LibraryFixture()
+        let older = try f.add(version04Note(title: "One"), "one.md")
+        let foreign = try f.add(Self.foreignNote, "idea.md")
+        let empty = try f.add(NoteWriter.noAudioText(title: "Meeting (no audio)", recorded: "Thursday, 17 December 2026 at 14:00",
+                                                     duration: "0:05", warnings: ["No audio was recorded."]), "empty.md")
+        let foreignBefore = try f.text(foreign), emptyBefore = try f.text(empty)
+        _ = try await f.store.refresh()
+        #expect(try await f.store.counts().unorganized == 1)
+        let report = try await f.store.organizeAll { _, _ in }
+        #expect(report.organized == 1 && report.failed.isEmpty && f.organizer.inputs.count == 1)
+        #expect(try f.text(older).hasPrefix("---\n"))
+        #expect(try f.text(foreign) == foreignBefore && f.text(empty) == emptyBefore)
+    }
+
+    @Test func organizeRefusesNoteWithNothingToRead() async throws {
+        let f = try LibraryFixture()
+        let path = try f.add(NoteWriter.noAudioText(title: "Meeting (no audio)", recorded: "Thursday, 17 December 2026 at 14:00",
+                                                    duration: "0:05", warnings: ["No audio was recorded."]), "empty.md")
+        _ = try await f.store.refresh()
+        await #expect(throws: LibraryError.nothingToOrganize("empty.md")) { try await f.store.organize(path: path) }
+        #expect(f.organizer.inputs.isEmpty)
+    }
+
+    @Test func secondOrganizeAllIsRefused() async throws {
+        let f = try LibraryFixture()
+        try f.add(version04Note(title: "One"), "one.md")
+        _ = try await f.store.refresh()
+        f.organizer.delayNanoseconds = 300_000_000
+        let first = Task { try await f.store.organizeAll { _, _ in } }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await #expect(throws: LibraryError.alreadyOrganizing) { _ = try await f.store.organizeAll { _, _ in } }
+        #expect(try await first.value.organized == 1)
+        #expect(f.organizer.inputs.count == 1)
     }
 
     @Test func invalidBlockNoteIsNeverRewritten() async throws {

@@ -19,6 +19,8 @@ struct OrganizeReport: Equatable {
     var organized: Int
     var failed: [String]
     var backup: URL?
+    /// Why the run stopped before the end (Ollama went away), if it did.
+    var stopped: String? = nil
 }
 
 struct LibraryCounts: Equatable {
@@ -28,11 +30,15 @@ struct LibraryCounts: Equatable {
     var unorganized = 0
 }
 
-enum LibraryError: LocalizedError {
+enum LibraryError: LocalizedError, Equatable {
     case noOrganizer
+    case nothingToOrganize(String)
+    case alreadyOrganizing
     var errorDescription: String? {
         switch self {
         case .noOrganizer: return "Organizing notes needs Ollama. Check Setup."
+        case .nothingToOrganize(let name): return "\(name) has no summary, transcript or text to organize."
+        case .alreadyOrganizing: return "Older notes are already being organized."
         }
     }
 }
@@ -47,6 +53,7 @@ extension Settings {
 actor LibraryStore {
     let settings: Settings
     private let index: NoteIndex
+    private var organizingAll = false
     private let organizer: Organizing?
     private var vocabulary: Vocabulary
     /// Set when vocabulary.json exists but can't be read: it's then never overwritten.
@@ -185,12 +192,14 @@ actor LibraryStore {
         if case .invalid = doc.block { throw NoteEditError.invalidProperties(url.lastPathComponent) }
         let input = Organize.input(for: doc, known: try index.known(), vocabulary: vocabulary,
                                    myName: settings.myName, model: nil)
+        guard !input.notes.isEmpty else { throw LibraryError.nothingToOrganize(url.lastPathComponent) }
         let extraction = try await organizer.extract(input)
         let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
         try NoteFile.update(url) { text in
             let current = NoteDocument(text: text, fileName: url.lastPathComponent)
-            let properties = Organize.properties(extraction, title: current.title, date: current.date ?? modified ?? Date(),
+            var properties = Organize.properties(extraction, title: current.title, date: current.date ?? modified ?? Date(),
                                                  durationMin: current.durationMin)
+            if case .valid(let block) = current.block { properties = properties.keepingValues(of: block) }
             return current.withProperties(properties)
         }
         try index.index(fileAt: url)
@@ -200,6 +209,9 @@ actor LibraryStore {
     /// Stops at once if Ollama can't be reached; other failures are listed and skipped.
     func organizeAll(progress: @escaping @Sendable (Int, Int) -> Void) async throws -> OrganizeReport {
         guard organizer != nil else { throw LibraryError.noOrganizer }
+        guard !organizingAll else { throw LibraryError.alreadyOrganizing }
+        organizingAll = true
+        defer { organizingAll = false }
         _ = try refresh()
         let paths = try index.unorganizedPaths()
         guard !paths.isEmpty else { return OrganizeReport(organized: 0, failed: [], backup: nil) }
@@ -222,9 +234,14 @@ actor LibraryStore {
                 organized += 1
             } catch let error as OllamaError {
                 switch error {
-                case .unreachable, .modelMissing, .noModels: throw error
+                case .unreachable, .modelMissing, .noModels:  // the rest would fail the same way
+                    return OrganizeReport(organized: organized, failed: failed, backup: backup,
+                                          stopped: error.localizedDescription)
                 default: failed.append(URL(fileURLWithPath: path).lastPathComponent)
                 }
+            } catch let error as URLError where [.timedOut, .cannotConnectToHost, .networkConnectionLost].contains(error.code) {
+                return OrganizeReport(organized: organized, failed: failed, backup: backup,
+                                      stopped: error.localizedDescription)
             } catch {
                 failed.append(URL(fileURLWithPath: path).lastPathComponent)
             }
@@ -245,6 +262,7 @@ actor LibraryStore {
         try NoteFile.update(url) { text in
             let doc = NoteDocument(text: text, fileName: name)
             var properties = doc.properties ?? Self.freshProperties(doc)
+            if doc.properties == nil, case .valid(let block) = doc.block { properties = properties.keepingValues(of: block) }
             change(&properties)
             return doc.withProperties(properties)
         }
@@ -284,6 +302,7 @@ actor LibraryStore {
             }
         case .setStatus(let status):
             properties.status = status
+            properties.otherStatus = nil
         case .setTitle(let title):
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { properties.title = trimmed }

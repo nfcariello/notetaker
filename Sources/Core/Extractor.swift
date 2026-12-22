@@ -285,8 +285,12 @@ enum Organize {
         let notes: String
         if !doc.summary.isEmpty, let start = lines.firstIndex(where: { $0.hasPrefix("## ") }) {
             notes = lines[start...].joined(separator: "\n")
-        } else {
+        } else if !doc.transcript.isEmpty {
             notes = String(doc.transcript.prefix(transcriptLimit))
+        } else {  // a note NoteTaker didn't make: its own text, without the heading and header lines
+            let header = ["# ", "- **Recorded:**", "- **Duration:**", "- **Transcription:**", "> ⚠️"]
+            notes = String(lines.filter { line in !header.contains { line.hasPrefix($0) } }
+                .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines).prefix(transcriptLimit))
         }
         return ExtractionInput(notes: notes, actionLines: doc.actionItems.map(\.task), meetingDate: doc.date ?? Date(),
                                myName: myName, known: known, vocabulary: vocabulary, model: model)

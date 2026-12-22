@@ -68,12 +68,13 @@ struct Frontmatter: Equatable {
     // MARK: Reading
 
     /// A single-line value; nil when the key is missing or its value isn't one scalar.
+    /// A value wrapped onto indented lines is read as YAML folds it: joined with spaces.
     func scalar(_ key: String) -> String? {
         guard let entry = entries.first(where: { $0.key == key }) else { return nil }
-        guard entry.lines.dropFirst().allSatisfy(Self.isIgnorable) else { return nil }
         let value = Self.value(of: entry.lines[0])
-        if value.hasPrefix("[") || value.hasPrefix("{") || value == "|" || value == ">" { return nil }
-        return Self.parseScalar(value)?.value
+        if value.hasPrefix("[") || value.hasPrefix("{") || value.hasPrefix("|") || value.hasPrefix(">") { return nil }
+        guard let folded = Self.folded(value, entry.lines.dropFirst()) else { return nil }
+        return Self.parseScalar(folded)?.value
     }
 
     /// A block list, a [flow] list, or a scalar read as a one-item list.
@@ -82,22 +83,30 @@ struct Frontmatter: Equatable {
         let value = Self.value(of: entry.lines[0])
         let rest = entry.lines.dropFirst()
         if value.hasPrefix("[") {
-            guard rest.allSatisfy(Self.isIgnorable) else { return nil }
-            return Self.parseFlowList(value)
+            guard let folded = Self.folded(value, rest, quoted: true) else { return nil }
+            return Self.parseFlowList(folded)
         }
         if value.isEmpty || value.hasPrefix("#") {
-            var items: [String] = []
+            var raw: [String] = []   // item texts, with wrapped lines joined
             for line in rest {
                 if Self.isIgnorable(line) { continue }
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard trimmed == "-" || trimmed.hasPrefix("- ") else { return nil }
-                let item = trimmed == "-" ? "" : String(trimmed.dropFirst(2))
-                guard let parsed = Self.parseScalar(item.trimmingCharacters(in: .whitespaces)) else { return nil }
+                if trimmed == "-" || trimmed.hasPrefix("- ") {
+                    raw.append(trimmed == "-" ? "" : String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces))
+                } else if !raw.isEmpty, line.hasPrefix("   ") || line.hasPrefix("\t") {
+                    raw[raw.count - 1] += " " + trimmed
+                } else {
+                    return nil
+                }
+            }
+            var items: [String] = []
+            for item in raw {
+                guard let parsed = Self.parseScalar(item) else { return nil }
                 if !parsed.value.isEmpty { items.append(parsed.value) }
             }
             return items
         }
-        guard rest.allSatisfy(Self.isIgnorable), let parsed = Self.parseScalar(value) else { return nil }
+        guard let folded = Self.folded(value, rest), let parsed = Self.parseScalar(folded) else { return nil }
         return parsed.value.isEmpty ? [] : [parsed.value]
     }
 
@@ -105,7 +114,7 @@ struct Frontmatter: Equatable {
 
     mutating func set(_ key: String, scalar: String?) {
         guard let scalar else {
-            entries.removeAll { $0.key == key }
+            remove(key)
             return
         }
         replace(key, with: ["\(key): \(Self.render(scalar))"])
@@ -120,18 +129,54 @@ struct Frontmatter: Equatable {
         return "---\n" + lines.map { $0 + "\n" }.joined() + "---\n"
     }
 
+    /// Blank lines and comments at the end of an entry belong to whatever follows it, so
+    /// they stay when the entry's value is replaced.
     private mutating func replace(_ key: String, with lines: [String]) {
         if let index = entries.firstIndex(where: { $0.key == key }) {
-            entries[index].lines = lines
+            entries[index].lines = lines + Self.trailingGap(entries[index].lines)
         } else {
             entries.append(Entry(key: key, lines: lines))
         }
+    }
+
+    private mutating func remove(_ key: String) {
+        guard let index = entries.firstIndex(where: { $0.key == key }) else { return }
+        let gap = Self.trailingGap(entries[index].lines)
+        entries.remove(at: index)
+        if gap.isEmpty { return }
+        if index > 0 { entries[index - 1].lines += gap } else { entries.insert(Entry(key: "", lines: gap), at: 0) }
+    }
+
+    private static func trailingGap(_ lines: [String]) -> [String] {
+        var gap: [String] = []
+        for line in lines.dropFirst().reversed() {
+            guard line.trimmingCharacters(in: .whitespaces).isEmpty || line.hasPrefix("#") else { break }
+            gap.insert(line, at: 0)
+        }
+        return gap
     }
 
     // MARK: Helpers
 
     private static func isFence(_ line: String) -> Bool {
         line.hasPrefix("---") && line.dropFirst(3).allSatisfy { $0 == " " || $0 == "\t" || $0 == "\r" }
+    }
+
+    /// A value and its indented continuation lines joined with spaces, as YAML folds a
+    /// plain or quoted scalar. Nil when a continuation line is a list item, or looks like
+    /// a nested `key: value` under a plain value.
+    private static func folded(_ first: String, _ rest: ArraySlice<String>, quoted: Bool? = nil) -> String? {
+        let isQuoted = quoted ?? (first.hasPrefix("\"") || first.hasPrefix("'"))
+        var parts = first.isEmpty ? [] : [first]
+        for line in rest {
+            if isIgnorable(line) { continue }
+            guard line.hasPrefix(" ") || line.hasPrefix("\t") else { return nil }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "-" || trimmed.hasPrefix("- ") { return nil }
+            if !isQuoted && (trimmed.contains(": ") || trimmed.hasSuffix(":")) { return nil }
+            parts.append(trimmed)
+        }
+        return parts.joined(separator: " ")
     }
 
     private static func isIgnorable(_ line: String) -> Bool {
@@ -318,8 +363,13 @@ struct NoteProperties: Equatable {
     var summary: String
     var status: Status
 
+    /// A status another app set that isn't NoteTaker's (such as "draft"): written back as
+    /// it is, and the note counts as reviewed. Setting a status in the Library replaces it.
+    var otherStatus: String?
+
     init(title: String, date: String, durationMin: Int?, type: String, people: [String],
-         projects: [String], tags: [String], summary: String, status: Status) {
+         projects: [String], tags: [String], summary: String, status: Status, otherStatus: String? = nil) {
+        self.otherStatus = otherStatus
         self.title = title
         self.date = date
         self.durationMin = durationMin
@@ -342,7 +392,33 @@ struct NoteProperties: Equatable {
         projects = block.list("projects") ?? []
         tags = block.list("tags") ?? []
         summary = block.scalar("summary") ?? ""
-        status = block.scalar("status").flatMap(Status.init(rawValue:)) ?? .review
+        (status, otherStatus) = Self.status(block.scalar("status"))
+    }
+
+    private static func status(_ raw: String?) -> (Status, String?) {
+        guard let raw, !raw.isEmpty else { return (.review, nil) }
+        return Status(rawValue: raw).map { ($0, nil) } ?? (.done, raw)
+    }
+
+    /// These properties under the values a block NoteTaker didn't write already holds: its
+    /// title, date, length, type and summary win, its people, projects and tags come first,
+    /// and its status stays.
+    func keepingValues(of block: Frontmatter) -> NoteProperties {
+        var kept = self
+        if let value = block.scalar("title"), !value.isEmpty { kept.title = value }
+        if let value = block.scalar("date"), !value.isEmpty { kept.date = value }
+        if let value = block.scalar("duration_min").flatMap({ Int($0) }) { kept.durationMin = value }
+        if let value = block.scalar("type"), !value.isEmpty { kept.type = value }
+        if let value = block.scalar("summary"), !value.isEmpty { kept.summary = value }
+        func theirsFirst(_ theirs: [String]?, _ mine: [String]) -> [String] {
+            let theirs = theirs ?? []
+            return theirs + mine.filter { value in !theirs.contains { $0.caseInsensitiveCompare(value) == .orderedSame } }
+        }
+        kept.people = theirsFirst(block.list("people"), people)
+        kept.projects = theirsFirst(block.list("projects"), projects)
+        kept.tags = theirsFirst(block.list("tags"), tags)
+        if let raw = block.scalar("status"), !raw.isEmpty { (kept.status, kept.otherStatus) = Self.status(raw) }
+        return kept
     }
 
     /// Sets NoteProperties' keys in `block`; keys it didn't have are added in schema order.
@@ -355,7 +431,7 @@ struct NoteProperties: Equatable {
         block.set("projects", list: projects)
         block.set("tags", list: tags)
         block.set("summary", scalar: summary)
-        block.set("status", scalar: status.rawValue)
+        block.set("status", scalar: otherStatus ?? status.rawValue)
         block.set("notetaker", scalar: String(Self.schemaVersion))
     }
 }

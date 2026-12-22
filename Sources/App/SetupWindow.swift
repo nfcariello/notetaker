@@ -76,7 +76,8 @@ final class SetupModel: ObservableObject {
             case .rebuildIndex:
                 busy[checkID] = .some(nil)
                 defer { busy[checkID] = nil }
-                try Doctor.rebuildIndex(settings: try settings())
+                let current = try settings()  // reads every note: off the main thread, so the window stays live
+                try await Task.detached { try Doctor.rebuildIndex(settings: current) }.value
             }
         } catch {
             errors[checkID] = error.localizedDescription

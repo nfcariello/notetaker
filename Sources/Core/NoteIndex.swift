@@ -62,7 +62,7 @@ extension Settings {
 /// items and full text, in SQLite. It only ever mirrors the files and can be rebuilt
 /// from them at any time. Safe to use from several threads and processes.
 final class NoteIndex: @unchecked Sendable {
-    static let schemaVersion = 1
+    static let schemaVersion = 2
 
     private var db: OpaquePointer?
     private let lock = NSRecursiveLock()
@@ -84,13 +84,16 @@ final class NoteIndex: @unchecked Sendable {
 
     deinit { sqlite3_close_v2(db) }
 
+    /// Empties the index in place (other connections keep working), ready for `sync`.
+    func reset() throws { try rebuildSchema() }
+
     private func rebuildSchema() throws {
         try transaction {
             for table in ["notes", "facets", "actions", "notes_fts"] { try exec("DROP TABLE IF EXISTS \(table)") }
             try exec("""
             CREATE TABLE notes(path TEXT PRIMARY KEY, size INTEGER, mtime REAL, hash TEXT, title TEXT, date REAL,
                                duration INTEGER, type TEXT, status TEXT, summary TEXT, organized INTEGER, parse_error INTEGER)
-            """)
+            """)  // organized: 1 yes, 0 can be, 2 not NoteTaker's or nothing to read
             try exec("CREATE TABLE facets(path TEXT, kind TEXT, value TEXT)")
             try exec("CREATE INDEX facets_path ON facets(path)")
             try exec("CREATE INDEX facets_kind_value ON facets(kind, value)")
@@ -128,7 +131,8 @@ final class NoteIndex: @unchecked Sendable {
                 INSERT INTO notes(path, size, mtime, hash, title, date, duration, type, status, summary, organized, parse_error)
                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, [path, size, modified, hash, doc.title, doc.date?.timeIntervalSince1970, doc.durationMin,
-                      properties?.type, properties?.status.rawValue, summary, properties != nil, parseError])
+                      properties?.type, properties?.status.rawValue, summary,
+                      properties != nil ? 1 : doc.isOrganizable ? 0 : 2, parseError])
             if let properties {
                 var facets: [(FacetKind, String)] = properties.people.map { (.person, $0) }
                 facets += properties.projects.map { (.project, $0) }
@@ -142,7 +146,9 @@ final class NoteIndex: @unchecked Sendable {
                 try run("INSERT INTO actions(path, line, task, owner, due, done) VALUES(?, ?, ?, ?, ?, ?)",
                         [path, item.line, item.task, item.owner, item.due, item.done])
             }
-            let body = doc.body.components(separatedBy: "\n").filter { !$0.hasPrefix("- **") }.joined(separator: "\n")
+            let header = ["- **Recorded:**", "- **Duration:**", "- **Transcription:**"]
+            let body = doc.body.components(separatedBy: "\n")
+                .filter { line in !header.contains { line.hasPrefix($0) } }.joined(separator: "\n")
             try run("INSERT INTO notes_fts(path, title, summary, body, transcript) VALUES(?, ?, ?, ?, ?)",
                     [path, doc.title, summary, body, doc.transcript])
         }
@@ -219,7 +225,7 @@ final class NoteIndex: @unchecked Sendable {
                     date: row.isNull(2) ? nil : Date(timeIntervalSince1970: row.double(2)),
                     durationMin: row.isNull(3) ? nil : Int(row.int(3)), type: row.text(4), summary: row.text(5) ?? "",
                     status: row.text(6).flatMap(NoteProperties.Status.init(rawValue:)),
-                    organized: row.int(7) != 0, parseError: row.int(8) != 0)
+                    organized: row.int(7) == 1, parseError: row.int(8) != 0)
     }
 
     /// SQL conditions and arguments for a filter, on notes aliased `n`.

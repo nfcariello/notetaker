@@ -168,4 +168,27 @@ private struct IndexFixture {
         #expect(try f.index.search("budget").count == 2)
         #expect(try f.index.search("budget", filter: NoteFilter(kind: .person, value: "Sam Ortiz")).map(\.note.title) == ["Budget two"])
     }
+
+    @Test func searchFindsBoldBullets() throws {
+        let dir = try TempHome().url
+        let index = try NoteIndex(url: dir.appendingPathComponent("index.sqlite"))
+        let note = organizedNote(title: "Venue").replacingOccurrences(of: "## Summary\n", with: "## Key Points\n- **Venue:** Alex books the Hilton\n\n## Summary\n")
+        try index.index(fileAt: try writeNote(note, "venue.md", in: dir))
+        #expect(try index.search("Hilton").count == 1)
+        #expect(try index.search("Whisper").isEmpty)  // the Transcription line stays out
+    }
+
+    @Test func rebuildKeepsOpenConnectionsWorking() throws {
+        var home = try TempHome()
+        home.environment["NOTETAKER_NOTES_DIR"] = home.url.appendingPathComponent("Notes").path
+        let settings = try Settings.load(environment: home.environment)
+        try FileManager.default.createDirectory(at: settings.notesDir, withIntermediateDirectories: true)
+        _ = try writeNote(organizedNote(title: "One"), "one.md", in: settings.notesDir)
+        let library = try NoteIndex(url: settings.indexFile)   // stays open, as the Library's does
+        _ = try library.sync(notesDir: settings.notesDir)
+        #expect(try Doctor.rebuildIndex(settings: settings) == 1)
+        try library.index(fileAt: try writeNote(organizedNote(title: "Two"), "two.md", in: settings.notesDir))
+        #expect(try library.count(.all) == 2)
+        #expect(try NoteIndex(url: settings.indexFile).count(.all) == 2)
+    }
 }

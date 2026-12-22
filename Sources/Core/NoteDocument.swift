@@ -66,6 +66,13 @@ struct NoteDocument {
     let date: Date?
     let durationMin: Int?
     let summary: String
+
+    /// A note NoteTaker made (it has the Recorded line) that has no properties yet and has
+    /// a summary or transcript to read: what Organize Older Notes takes.
+    var isOrganizable: Bool {
+        properties == nil && (!summary.isEmpty || !transcript.isEmpty)
+            && body.components(separatedBy: "\n").contains { $0.hasPrefix("- **Recorded:**") }
+    }
     let body: String
     let transcript: String
     let actionItems: [ActionItem]
@@ -224,41 +231,54 @@ enum NoteFile {
         let text: String     // "\n" line endings
         let hash: String
         let crlf: Bool
+        /// The file starts with a UTF-8 byte order mark (kept out of `text`, written back).
+        var bom = false
     }
 
     static func read(_ url: URL) throws -> Snapshot {
         let data = try Data(contentsOf: url)
-        guard let raw = String(data: data, encoding: .utf8) else {
+        guard var raw = String(data: data, encoding: .utf8) else {
             throw CocoaError(.fileReadInapplicableStringEncoding, userInfo: [NSFilePathErrorKey: url.path])
         }
+        let bom = data.starts(with: [0xEF, 0xBB, 0xBF])  // decoding may or may not keep it in `raw`
+        if raw.unicodeScalars.first == "\u{FEFF}" { raw = String(raw.unicodeScalars.dropFirst()) }
         let crlf = raw.contains("\r\n")
         let text = crlf ? raw.replacingOccurrences(of: "\r\n", with: "\n") : raw
-        return Snapshot(text: text, hash: hash(text), crlf: crlf)
+        return Snapshot(text: text, hash: hash(text), crlf: crlf, bom: bom)
     }
 
     /// Applies `change` to the file's current text and writes the result. If the file
     /// changes again before the write lands, the change is applied to the new text
     /// (up to three tries). `change` returning nil means "can't apply": nothing is written.
+    /// The new text replaces the file atomically but keeps what belongs to the file: its
+    /// creation date, permissions and extended attributes (Finder tags…), and a symlink
+    /// stays a symlink (the file it points to is the one updated).
     @discardableResult
     static func update(_ url: URL, _ change: (String) -> String?) throws -> Snapshot {
         let name = url.lastPathComponent
+        let file = url.resolvingSymlinksInPath()
         for _ in 0..<3 {
-            let snapshot = try read(url)
+            let snapshot = try read(file)
             guard let updated = change(snapshot.text) else { throw NoteEditError.changedElsewhere(name) }
             if updated == snapshot.text { return snapshot }
-            let output = snapshot.crlf ? updated.replacingOccurrences(of: "\n", with: "\r\n") : updated
-            let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(name).notetaker-tmp")
+            let lines = snapshot.crlf ? updated.replacingOccurrences(of: "\n", with: "\r\n") : updated
+            let output = snapshot.bom ? "\u{FEFF}" + lines : lines
+            let temporary = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).notetaker-tmp")
             try Data(output.utf8).write(to: temporary)
-            guard try read(url).hash == snapshot.hash else {
+            copyfile(file.path, temporary.path, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_SECURITY))
+            if let created = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.creationDate] as? Date {
+                try? FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: temporary.path)
+            }
+            guard try read(file).hash == snapshot.hash else {
                 try? FileManager.default.removeItem(at: temporary)
                 continue
             }
-            guard rename(temporary.path, url.path) == 0 else {
+            guard rename(temporary.path, file.path) == 0 else {
                 let code = errno
                 try? FileManager.default.removeItem(at: temporary)
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
             }
-            return Snapshot(text: updated, hash: hash(updated), crlf: snapshot.crlf)
+            return Snapshot(text: updated, hash: hash(updated), crlf: snapshot.crlf, bom: snapshot.bom)
         }
         throw NoteEditError.changedElsewhere(name)
     }

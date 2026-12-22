@@ -214,6 +214,7 @@ final class LibraryModel: ObservableObject {
     }
 
     func organizeAll() async -> OrganizeReport? {
+        guard organizing == nil else { return nil }
         organizing = (0, counts.unorganized)
         defer { organizing = nil }
         do {
@@ -932,7 +933,7 @@ struct TranscriptText: NSViewRepresentable {
 // MARK: - Window
 
 @MainActor
-final class LibraryWindowController: NSWindowController, NSWindowDelegate {
+final class LibraryWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     private(set) static var current: LibraryWindowController?
 
     let model: LibraryModel
@@ -1015,7 +1016,12 @@ final class LibraryWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Library ▸ Organize Older Notes…: backs up, then organizes every note without properties.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action == #selector(organizeOlderNotes(_:)) ? model.organizing == nil : true
+    }
+
     @objc func organizeOlderNotes(_ sender: Any?) {
+        guard model.organizing == nil else { return }  // one run at a time (the menu item is disabled too)
         Task { @MainActor in
             await model.reload()
             let count = model.counts.unorganized
@@ -1045,8 +1051,13 @@ final class LibraryWindowController: NSWindowController, NSWindowDelegate {
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             guard let report = await model.organizeAll() else { return }
             let done = NSAlert()
-            done.messageText = "Organized \(report.organized) of \(report.organized + report.failed.count) notes"
             var info = report.failed.isEmpty ? "" : "Couldn't organize: \(report.failed.joined(separator: ", ")).\n\n"
+            if let stopped = report.stopped {
+                done.messageText = "Organized \(report.organized) of \(count) notes, then stopped"
+                info = "\(stopped) The notes after that weren't changed; run Organize Older Notes again later.\n\n" + info
+            } else {
+                done.messageText = "Organized \(report.organized) of \(report.organized + report.failed.count) notes"
+            }
             if let backup = report.backup { info += "The originals are in \(backup.path)." }
             done.informativeText = info
             done.addButton(withTitle: "OK")
@@ -1057,8 +1068,6 @@ final class LibraryWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// Developer check: renders the window off-screen to a PNG. SwiftUI fills the split
-    /// view's columns over a few run-loop turns, so it waits for them before capturing.
     /// Seconds the main thread is blocked while a shown (but invisible) window opens the
     /// transcript as a click does, then while the note is scrolled 30 steps.
     static func interactionSecondsForSelfTest(model: LibraryModel) async -> (open: Double, scroll: Double) {
@@ -1099,6 +1108,8 @@ final class LibraryWindowController: NSWindowController, NSWindowDelegate {
         return (open, scroll)
     }
 
+    /// Developer check: renders the window off-screen to a PNG. SwiftUI fills the split
+    /// view's columns over a few run-loop turns, so it waits for them before capturing.
     static func renderForSelfTest(model: LibraryModel, to url: URL, dark: Bool) async -> Bool {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
                               styleMask: [.titled], backing: .buffered, defer: false)

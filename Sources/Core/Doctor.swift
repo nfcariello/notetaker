@@ -304,14 +304,21 @@ enum Doctor {
         }
     }
 
-    /// Deletes the search index and builds it again from the notes. Returns how many notes it holds.
+    /// Builds the search index again from the notes. Returns how many notes it holds. The
+    /// index is emptied in place, so an open Library keeps a working connection; only an
+    /// index that can't be opened at all is deleted and made anew.
     @discardableResult
     static func rebuildIndex(settings: Settings) throws -> Int {
-        for suffix in ["", "-wal", "-shm"] {
-            let url = URL(fileURLWithPath: settings.indexFile.path + suffix)
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        let index: NoteIndex
+        if let existing = try? NoteIndex(url: settings.indexFile), (try? existing.reset()) != nil {
+            index = existing
+        } else {
+            for suffix in ["", "-wal", "-shm"] {
+                let url = URL(fileURLWithPath: settings.indexFile.path + suffix)
+                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            }
+            index = try NoteIndex(url: settings.indexFile)
         }
-        let index = try NoteIndex(url: settings.indexFile)
         _ = try index.sync(notesDir: settings.notesDir)
         return try index.count(.all)
     }
