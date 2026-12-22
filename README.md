@@ -104,8 +104,9 @@ focus, so you can keep typing in the meeting chat. If macOS has NoteTaker's
 notifications turned off, the menu says so and links to the setting.
 
 Notes are Markdown files in `~/Documents/NoteTaker`, named like
-`2026-12-17 1400 Website Redesign Budget Review.md`. Find them under **Recent Notes**
-or **Open Notes Folder**.
+`2026-12-17 1400 Website Redesign Budget Review.md`. A note under **Recent Notes** opens
+in the Library; hold ⌥ to open the Markdown file in your editor instead. **Open Notes
+Folder** shows them all in Finder.
 
 You can also start and stop recording from Shortcuts, Raycast or any hotkey tool:
 `open notetaker://start`, `open notetaker://stop`, `open notetaker://toggle`.

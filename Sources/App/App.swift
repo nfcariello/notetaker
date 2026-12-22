@@ -797,7 +797,14 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             .map { $0 }
     }
 
+    /// A note under Recent Notes: opens it in the Library.
     @objc private func openNote(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        openLibrary(select: FileManager.default.fileExists(atPath: url.path) ? url : nil)
+    }
+
+    /// The same note with Option held: opens the Markdown file in its editor.
+    @objc private func openNoteInEditor(_ sender: NSMenuItem) {
         if let url = sender.representedObject as? URL { NSWorkspace.shared.open(url) }
     }
 
@@ -1002,6 +1009,29 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
         let above = (titles.firstIndex(of: "Open Library") ?? .max) < (titles.firstIndex(of: "Recent Notes") ?? .min)
         check("menu item", item?.keyEquivalent == "l" && item?.keyEquivalentModifierMask == .command && above,
               item.map { "key \($0.keyEquivalent), above Recent Notes \(above)" } ?? "no Open Library item")
+
+        // 11. A note under Recent Notes opens in the Library; holding Option offers the file instead.
+        if environment["NOTETAKER_NOTES_DIR"] != nil {
+            let note = paths.notesDir.appendingPathComponent("2026-12-11 1600 Selftest recent.md")
+            let text = NoteWriter.noteText(title: "Selftest recent", recorded: NoteWriter.recordedLine(Date()), duration: "1:00",
+                                           speechModel: "selftest", summaryBy: "selftest", warnings: [],
+                                           body: "## Summary\nOpened from Recent Notes.", transcript: "[00:01] You: hi")
+            try? text.write(to: note, atomically: true, encoding: .utf8)
+            rebuildMenu()
+            let recent = menu.items.first { $0.title == "Recent Notes" }?.submenu
+            let entries = recent?.items.filter { ($0.representedObject as? URL)?.path == note.path } ?? []
+            let plain = entries.first { !$0.isAlternate }
+            let alternate = entries.first { $0.isAlternate }
+            if let plain, let index = recent?.index(of: plain) { recent?.performActionForItem(at: index) }
+            let key = NoteIndex.key(note.path)
+            let opened = await waitFor(5) { LibraryWindowController.current?.model.detail?.summary.path == key }
+            LibraryWindowController.current?.window?.close()
+            _ = await waitFor(3) { LibraryWindowController.current == nil }
+            let offersFile = alternate?.keyEquivalentModifierMask == .option && alternate?.title.hasPrefix("Open in Editor") == true
+            check("recent note opens in Library", plain != nil && opened && offersFile,
+                  "item \(plain != nil), opened \(opened), option item \(alternate?.title ?? "none")")
+            try? FileManager.default.removeItem(at: note)
+        }
         return (passed, total)
     }
 
@@ -1258,9 +1288,16 @@ final class NoteTakerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUse
             recentMenu.addItem(disabledItem("No notes yet"))
         } else {
             for url in notes {
-                let item = actionItem(url.deletingPathExtension().lastPathComponent, #selector(openNote(_:)))
+                let name = url.deletingPathExtension().lastPathComponent
+                let item = actionItem(name, #selector(openNote(_:)))
                 item.representedObject = url
+                item.keyEquivalentModifierMask = []
                 recentMenu.addItem(item)
+                let editor = actionItem("Open in Editor: \(name)", #selector(openNoteInEditor(_:)))
+                editor.representedObject = url
+                editor.keyEquivalentModifierMask = .option
+                editor.isAlternate = true
+                recentMenu.addItem(editor)
             }
         }
         recent.submenu = recentMenu
