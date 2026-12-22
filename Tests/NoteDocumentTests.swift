@@ -57,6 +57,17 @@ private func lines(_ text: String) -> [String] { text.components(separatedBy: "\
         #expect(try String(contentsOf: url, encoding: .utf8).hasSuffix("Added.\n"))
     }
 
+    @Test func updateNeverWritesThroughAPlantedLink() throws {
+        let dir = try TempHome().url
+        let url = try writeNote(version04Note(), "note.md", in: dir)
+        let victim = try writeNote("keep me\n", "victim.txt", in: dir)
+        try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent(".note.md.notetaker-tmp"),
+                                                   withDestinationURL: victim)
+        try NoteFile.update(url) { $0 + "\nAdded.\n" }
+        #expect(try String(contentsOf: victim, encoding: .utf8) == "keep me\n")
+        #expect(try String(contentsOf: url, encoding: .utf8).hasSuffix("Added.\n"))
+    }
+
     @Test func updateThroughSymlinkKeepsLink() throws {
         let dir = try TempHome().url
         let target = try writeNote(version04Note(), "real.md", in: dir)

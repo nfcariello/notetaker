@@ -263,9 +263,7 @@ enum NoteFile {
             if updated == snapshot.text { return snapshot }
             let lines = snapshot.crlf ? updated.replacingOccurrences(of: "\n", with: "\r\n") : updated
             let output = snapshot.bom ? "\u{FEFF}" + lines : lines
-            let temporary = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).notetaker-tmp")
-            try Data(output.utf8).write(to: temporary)
-            copyfile(file.path, temporary.path, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_SECURITY))
+            let temporary = try writeTemporary(output, beside: file)
             if let created = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.creationDate] as? Date {
                 try? FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: temporary.path)
             }
@@ -281,6 +279,30 @@ enum NoteFile {
             return Snapshot(text: updated, hash: hash(updated), crlf: snapshot.crlf, bom: snapshot.bom)
         }
         throw NoteEditError.changedElsewhere(name)
+    }
+
+    /// Writes `text` to a new file next to `file`, named unpredictably and created
+    /// exclusively (never through an existing file or link), with `file`'s permissions
+    /// and extended attributes.
+    private static func writeTemporary(_ text: String, beside file: URL) throws -> URL {
+        let temporary = file.deletingLastPathComponent()
+            .appendingPathComponent(".\(file.lastPathComponent).\(UUID().uuidString).notetaker-tmp")
+        let fd = open(temporary.path, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY, 0o600)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: Data(text.utf8))
+            let source = open(file.path, O_RDONLY | O_NOFOLLOW)
+            if source >= 0 {
+                fcopyfile(source, fd, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_SECURITY))
+                close(source)
+            }
+            try handle.close()
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+        return temporary
     }
 
     static func hash(_ text: String) -> String {
