@@ -27,10 +27,14 @@ enum DiarizerError: LocalizedError, Equatable {
 final class SherpaDiarizer: Diarizing {
     private let segmentationModel: URL
     private let embeddingModel: URL
+    private let mergeThreshold: Double
 
-    init(segmentationModel: URL, embeddingModel: URL) {
+    /// `mergeThreshold`: how alike two voice groups must be to count as one person
+    /// (SpeakerMerger); `threshold` in `diarize` is the first, strict grouping.
+    init(segmentationModel: URL, embeddingModel: URL, mergeThreshold: Double = 0.65) {
         self.segmentationModel = segmentationModel
         self.embeddingModel = embeddingModel
+        self.mergeThreshold = mergeThreshold
     }
 
     func diarize(_ samples: [Float], threshold: Double,
@@ -68,7 +72,7 @@ final class SherpaDiarizer: Diarizing {
                     { done, total, arg in
                         if total > 0 {
                             Unmanaged<DiarizationProgress>.fromOpaque(arg!).takeUnretainedValue()
-                                .callback(Double(done) / Double(total))
+                                .callback(0.9 * Double(done) / Double(total))
                         }
                         return 0  // keep going
                     },
@@ -83,9 +87,46 @@ final class SherpaDiarizer: Diarizing {
             return []
         }
         defer { SherpaOnnxOfflineSpeakerDiarizationDestroySegment(segments) }
-        return (0..<count).map {
+        let turns = (0..<count).map {
             SpeakerTurn(start: Double(segments[$0].start), end: Double(segments[$0].end),
                         speaker: Int(segments[$0].speaker))
+        }
+        let prints = try voiceprints(of: turns, in: samples, threads: threads, progress: { progress(0.9 + 0.1 * $0) })
+        return SpeakerMerger.merge(turns, voiceprints: prints, threshold: mergeThreshold)
+    }
+
+    /// A voiceprint of each turn of at least 1 s (its first 8 s), nil for shorter turns.
+    private func voiceprints(of turns: [SpeakerTurn], in samples: [Float], threads: Int32,
+                             progress: (Double) -> Void) throws -> [[Float]?] {
+        let strings = [embeddingModel.path, "cpu"].map { strdup($0)! }
+        defer { strings.forEach { free($0) } }
+        var config = SherpaOnnxSpeakerEmbeddingExtractorConfig()
+        config.model = UnsafePointer(strings[0])
+        config.provider = UnsafePointer(strings[1])
+        config.num_threads = threads
+        guard let extractor = SherpaOnnxCreateSpeakerEmbeddingExtractor(&config) else {
+            throw DiarizerError.couldNotStart
+        }
+        defer { SherpaOnnxDestroySpeakerEmbeddingExtractor(extractor) }
+        let dimension = Int(SherpaOnnxSpeakerEmbeddingExtractorDim(extractor))
+        let rate = Double(AudioIO.sampleRate)
+        return turns.enumerated().map { index, turn in
+            progress(Double(index + 1) / Double(turns.count))
+            guard turn.end - turn.start >= 1 else { return nil }
+            let from = max(0, Int(turn.start * rate))
+            let to = min(samples.count, Int(min(turn.end, turn.start + 8) * rate))
+            guard to - from >= Int(rate), let stream = SherpaOnnxSpeakerEmbeddingExtractorCreateStream(extractor) else {
+                return nil
+            }
+            defer { SherpaOnnxDestroyOnlineStream(stream) }
+            samples[from..<to].withUnsafeBufferPointer {
+                SherpaOnnxOnlineStreamAcceptWaveform(stream, Int32(AudioIO.sampleRate), $0.baseAddress, Int32($0.count))
+            }
+            SherpaOnnxOnlineStreamInputFinished(stream)
+            guard SherpaOnnxSpeakerEmbeddingExtractorIsReady(extractor, stream) != 0,
+                  let vector = SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding(extractor, stream) else { return nil }
+            defer { SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding(vector) }
+            return Array(UnsafeBufferPointer(start: vector, count: dimension))
         }
     }
 }

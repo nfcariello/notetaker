@@ -21,7 +21,8 @@ language = "en"            # "auto" detects the language (large-v3 models only)
 # Speaker separation: label each voice on the call "Speaker 1", "Speaker 2"…
 # Built in; two small voice models (33 MB) download on first use.
 separate_speakers = true
-speaker_threshold = 0.5    # lower finds more distinct voices; raise it if one person gets split in two
+speaker_merge = 0.65       # how alike two voices must sound to be one person: lower if one person is split in two, raise if two are merged
+speaker_threshold = 0.5    # the first, strict pass that speaker_merge refines; best left as is
 
 # Storage
 notes_dir = "~/Documents/NoteTaker"

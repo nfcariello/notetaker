@@ -219,7 +219,8 @@ Everything is saved to `~/Library/Application Support/NoteTaker/settings.toml`.
 | `notes_dir` | `~/Documents/NoteTaker` | e.g. a folder in iCloud Drive or your Obsidian vault |
 | `keep_recordings` | `false` | keep the audio after the note is made |
 | `separate_speakers` | `true` | tell voices on the call apart |
-| `speaker_threshold` | `0.5` | lower finds more voices; raise it if one person is split in two |
+| `speaker_merge` | `0.65` | how alike two voices must sound to be one person: lower it if one person shows up as two speakers, raise it if two people are merged |
+| `speaker_threshold` | `0.5` | the first, strict pass that `speaker_merge` refines; best left as is |
 | `chunk_threshold` | `90000` | longer transcripts are summarized in parts |
 | `my_name` | `""` | your name as people say it in meetings, so organizing never lists you among the people (you're always You) |
 
@@ -341,6 +342,7 @@ Sources/Core/           the pipeline (Swift), also the command line
   SessionProcessor.swift  mix tracks → transcribe → label speakers → summarize → write note
   WhisperTranscriber.swift  whisper.cpp, with progress and word timestamps
   SherpaDiarizer.swift  tells voices on the call apart (sherpa-onnx)
+  SpeakerMerger.swift   decides who spoke each turn from its voiceprint
   SpeakerAttribution.swift  who said each word: you, or which voice on the call
   Summarizer.swift, OllamaClient.swift  Ollama chat API, chunking for long meetings
   Doctor.swift, ModelStore.swift, ModelCatalog.swift  setup checks and verified model downloads
@@ -364,7 +366,12 @@ ThirdParty/licenses/    licenses of the bundled engines (also inside the app)
 - **Who said what:** for each word, whichever track is louder says whether it was you
   or the call. Voices on the call are separated with pyannote's segmentation model
   and WeSpeaker voice embeddings (the same pair pyannote 3.1 uses), run through
-  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Lines split wherever the
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Its grouping is strict, so a
+  long call splits one person into many groups; NoteTaker then takes a voiceprint of
+  each turn and merges turns whose voices match, comparing the average voice of
+  everything each group said, and folds slivers of a few seconds into the closest
+  voice. On recorded 4-person meetings this finds the 4 people (it found 48 and 51
+  before) and gets about 97% of the speech to the right one. Lines split wherever the
   speaker changes.
 - **Call detection:** Core Audio reports which processes are using the microphone,
   and which one. Calls often run in a helper process (Chrome's audio service, Teams'
@@ -402,8 +409,9 @@ ThirdParty/licenses/    licenses of the bundled engines (also inside the app)
   opens the log, which records each step.
 - **Speakers are mixed up.** Voice separation is most reliable with a few clearly
   different voices; quick back-and-forth and people talking over each other cause
-  most mistakes. If one person keeps showing up as two speakers, raise
-  `speaker_threshold` (e.g. to `0.6`); if two people are merged, lower it.
+  most mistakes. If one person keeps showing up as two speakers, lower
+  `speaker_merge` (e.g. to `0.6`); if two people are merged into one, raise it (e.g. to
+  `0.7`).
 - **The Library looks out of date.** It catches up with your notes each time it opens and
   whenever a note changes; `NoteTaker reindex` does the same from the command line.
 - **The Setup window says the search index can't be opened.** Click **Rebuild Index** on

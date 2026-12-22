@@ -151,4 +151,9 @@ struct TempHome {
             try Settings.write("num_ctx", "abc", environment: home.environment)
         }
     }
+
+    @Test func speakerMergeSetting() throws {
+        #expect(try Settings.load(environment: TempHome().environment).speakerMerge == 0.65)
+        #expect(try Settings.load(environment: TempHome(["NOTETAKER_SPEAKER_MERGE": "0.7"]).environment).speakerMerge == 0.7)
+    }
 }

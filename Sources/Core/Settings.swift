@@ -170,6 +170,8 @@ struct Settings {
     var chunkThreshold: Int
     var separateSpeakers: Bool
     var speakerThreshold: Double
+    /// How alike two voice groups must be (0–1) to count as one person; see SpeakerMerger.
+    var speakerMerge: Double
     var notesDir: URL
     var recordingsDir: URL
     var myName: String        // "" = not set; this name is "You" in notes
@@ -188,6 +190,7 @@ struct Settings {
             "chunk_threshold": .int(90000),
             "separate_speakers": .bool(true),
             "speaker_threshold": .double(0.5),
+            "speaker_merge": .double(0.65),
             "notes_dir": .string("~/Documents/NoteTaker"),
             "recordings_dir": .string(homeDir.appendingPathComponent("recordings").path),
             "my_name": .string(""),
@@ -248,6 +251,7 @@ struct Settings {
             chunkThreshold: int("chunk_threshold"),
             separateSpeakers: bool("separate_speakers"),
             speakerThreshold: double("speaker_threshold"),
+            speakerMerge: double("speaker_merge"),
             notesDir: directory("notes_dir"),
             recordingsDir: directory("recordings_dir"),
             myName: string("my_name").trimmingCharacters(in: .whitespaces),

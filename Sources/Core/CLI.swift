@@ -119,7 +119,8 @@ enum CLI {
             makeTranscriber: { try WhisperTranscriber(modelURL: $0) },
             makeDiarizer: {
                 SherpaDiarizer(segmentationModel: store.location(of: ModelCatalog.speakerSegmentation),
-                               embeddingModel: store.location(of: ModelCatalog.speakerEmbedding))
+                               embeddingModel: store.location(of: ModelCatalog.speakerEmbedding),
+                               mergeThreshold: settings.speakerMerge)
             },
             summarizer: Summarizer(client: client, settings: settings))
         processor.organizer = Extractor(client: client, settings: settings)
