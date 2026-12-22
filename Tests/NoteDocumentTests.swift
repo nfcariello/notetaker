@@ -91,6 +91,18 @@ private func lines(_ text: String) -> [String] { text.components(separatedBy: "\
         #expect(ActionItem.parse("- not a task", at: 0) == nil)
     }
 
+    @Test func wideAndPlusBulletsAreActionItems() throws {
+        // Models often write "*   [ ]" (Markdown allows any spacing, and "+" bullets).
+        let note = "# T\n\n## Action Items\n*   [ ] Check the cost — Sam Ortiz\n+ [x] Send the slides\n-\t[ ] Book the room\n"
+        let doc = NoteDocument(text: note, fileName: "n.md")
+        #expect(doc.actionItems.map(\.task) == ["Check the cost", "Send the slides", "Book the room"])
+        #expect(doc.actionItems.map(\.done) == [false, true, false])
+        #expect(doc.actionItems.first?.owner == "Sam Ortiz")
+        let item = try #require(doc.actionItems.first)
+        let ticked = try #require(doc.withAction(line: item.line, expecting: item.task, done: true))
+        #expect(ticked.contains("*   [x] Check the cost — Sam Ortiz\n"))
+    }
+
     @Test func ownerDropsTrailingNote() throws {
         let item = try #require(ActionItem.parse("- [ ] Share the mock-ups — Priya Nair (by tomorrow morning) · due 2026-12-19", at: 0))
         #expect(item.task == "Share the mock-ups" && item.owner == "Priya Nair" && item.due == "2026-12-19")

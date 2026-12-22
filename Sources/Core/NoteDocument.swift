@@ -10,7 +10,7 @@ struct ActionItem: Equatable {
     var owner: String?
     var due: String?         // "yyyy-MM-dd"
 
-    private static let pattern = try! NSRegularExpression(pattern: #"^\s*[-*] \[( |x|X)\] (.+)$"#)
+    private static let pattern = try! NSRegularExpression(pattern: #"^\s*[-*+][ \t]+\[( |x|X)\] (.+)$"#)
     private static let duePattern = try! NSRegularExpression(pattern: #" · due (\d{4}-\d{2}-\d{2})$"#)
 
     static func parse(_ line: String, at index: Int) -> ActionItem? {
