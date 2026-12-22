@@ -44,6 +44,8 @@ final class LibraryModel: ObservableObject {
     @Published var renameText = ""
     @Published var typesText: String?
     @Published var adding: [FacetKind: String] = [:]
+    /// Whether the note detail shows the full transcript.
+    @Published var transcriptExpanded = false
 
     let settings: Settings
     let store: LibraryStore
@@ -847,9 +849,10 @@ struct NoteBody: View {
                 }
             }
             if !doc.transcript.isEmpty {
-                DisclosureGroup("Full transcript") {
-                    Text(doc.transcript).font(.callout).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+                DisclosureGroup("Full transcript", isExpanded: $model.transcriptExpanded) {
+                    TranscriptText(text: doc.transcript)
+                        .frame(maxWidth: .infinity, minHeight: 200, idealHeight: 420, maxHeight: 420)
+                        .padding(.top, 6)
                 }
                 .padding(.top, 10)
             }
@@ -869,6 +872,60 @@ struct NoteBody: View {
     private func markdown(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(text)
+    }
+}
+
+/// The transcript in a native text view with its own scrolling: TextKit lays out only
+/// what's visible, where a SwiftUI Text lays out every line on every redraw (seconds for
+/// a long meeting). Selectable, with Find (⌘F); timestamps dimmed, speakers in bold.
+struct TranscriptText: NSViewRepresentable {
+    let text: String
+
+    final class Coordinator { var shown: String? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.autohidesScrollers = true
+        if let view = scroll.documentView as? NSTextView {
+            view.isEditable = false
+            view.isSelectable = true
+            view.drawsBackground = false
+            view.usesFindBar = true
+            view.isIncrementalSearchingEnabled = true
+            view.textContainerInset = NSSize(width: 0, height: 4)
+            view.layoutManager?.allowsNonContiguousLayout = true
+            view.setAccessibilityLabel("Full transcript")
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard context.coordinator.shown != text, let view = scroll.documentView as? NSTextView else { return }
+        context.coordinator.shown = text
+        view.textStorage?.setAttributedString(Self.styled(text))
+        view.scroll(.zero)
+    }
+
+    /// "[12:34] Speaker 2: words" with the time dimmed and the speaker in bold.
+    static func styled(_ text: String) -> NSAttributedString {
+        let font = NSFont.preferredFont(forTextStyle: .callout)
+        let bold = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.paragraphSpacing = 3
+        let out = NSMutableAttributedString(string: text, attributes: [
+            .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
+        ])
+        let pattern = try! NSRegularExpression(pattern: #"^(\[[0-9:]+\]) ?([^:\n]{1,40}:)?"#, options: .anchorsMatchLines)
+        for match in pattern.matches(in: text, range: NSRange(location: 0, length: out.length)) {
+            out.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: match.range(at: 1))
+            if match.range(at: 2).location != NSNotFound {
+                out.addAttribute(.font, value: bold, range: match.range(at: 2))
+            }
+        }
+        return out
     }
 }
 
@@ -1002,6 +1059,46 @@ final class LibraryWindowController: NSWindowController, NSWindowDelegate {
 
     /// Developer check: renders the window off-screen to a PNG. SwiftUI fills the split
     /// view's columns over a few run-loop turns, so it waits for them before capturing.
+    /// Seconds the main thread is blocked while a shown (but invisible) window opens the
+    /// transcript as a click does, then while the note is scrolled 30 steps.
+    static func interactionSecondsForSelfTest(model: LibraryModel) async -> (open: Double, scroll: Double) {
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1040, height: 660),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.isReleasedWhenClosed = false
+        let view = NSHostingView(rootView: LibraryView(model: model))
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let frame: UInt64 = 16_000_000
+        func frames(_ count: Int) async -> Double {   // wall time beyond the frames' own waiting
+            let start = Date()
+            for _ in 0..<count { try? await Task.sleep(nanoseconds: frame) }
+            return max(0, Date().timeIntervalSince(start) - Double(count) * Double(frame) / 1e9)
+        }
+        _ = await frames(20)
+        withAnimation { model.transcriptExpanded = true }
+        let open = await frames(30)
+        func scrollViews(_ v: NSView) -> [NSScrollView] {
+            (v as? NSScrollView).map { [$0] } ?? [] + v.subviews.flatMap(scrollViews)
+        }
+        var scroll = 0.0
+        if let detail = scrollViews(view).max(by: {
+            ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0)
+        }) {
+            for step in 1...30 {
+                let start = Date()
+                detail.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(step) * 60))
+                detail.reflectScrolledClipView(detail.contentView)
+                view.layoutSubtreeIfNeeded()
+                view.displayIfNeeded()
+                scroll += Date().timeIntervalSince(start)
+                scroll += await frames(1)
+            }
+        }
+        return (open, scroll)
+    }
+
     static func renderForSelfTest(model: LibraryModel, to url: URL, dark: Bool) async -> Bool {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
                               styleMask: [.titled], backing: .buffered, defer: false)

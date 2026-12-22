@@ -87,7 +87,33 @@ extension LibraryWindowController {
         }
         check("external edit appears", seen, model.actions.map(\.task).joined(separator: ", "))
 
-        // 8. Render, with the reviewed note selected so the detail shows its tokens.
+        // 8. A two-hour transcript opens without stalling the window.
+        let long = model.settings.notesDir.appendingPathComponent("2026-12-11 0900 Quarterly planning.md")
+        var lines: [String] = []
+        for i in 0..<2400 {
+            let seconds = i * 3
+            let stamp = String(format: "[%02d:%02d:%02d]", seconds / 3600, seconds / 60 % 60, seconds % 60)
+            lines.append("\(stamp) Speaker \(i % 4 + 1): We should look at the numbers for item \(i) again before the review next week.")
+        }
+        try? NoteWriter.noteText(title: "Quarterly planning", recorded: "Friday, 11 December 2026 at 09:00",
+                                 duration: "2:00:00", speechModel: "medium.en-q5_0", summaryBy: "Ollama `selftest`",
+                                 warnings: [], body: "## Summary\nA long planning session.",
+                                 transcript: lines.joined(separator: "\n"))
+            .write(to: long, atomically: true, encoding: .utf8)
+        model.section = .all
+        await model.reload()
+        await model.select(long.path)
+        model.transcriptExpanded = false
+        let (open, scroll) = await LibraryWindowController.interactionSecondsForSelfTest(model: model)
+        let transcriptShot = await renderForSelfTest(
+            model: model, to: logDir.appendingPathComponent("selftest-library-transcript.png"), dark: true)
+        model.transcriptExpanded = false
+        let size = model.detail?.document.transcript.count ?? 0
+        Log.write(String(format: "selftest-library: timing open %.2f s, scroll %.2f s, %d characters", open, scroll, size))
+        check("long transcript opens quickly", size > 100_000 && open < 0.5 && scroll < 0.5 && transcriptShot,
+              String(format: "blocked %.2f s opening, %.2f s scrolling", open, scroll))
+
+        // 9. Render, with the reviewed note selected so the detail shows its tokens.
         model.section = .all
         await model.refreshList()
         await model.select(notes.review.path)
